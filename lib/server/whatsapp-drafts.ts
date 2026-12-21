@@ -21,7 +21,7 @@ import { whatsappFieldLabel, whatsappServiceName, whatsappText } from '../whatsa
 
 export const whatsappDraftInclude = { service: true, files: { orderBy: { createdAt: 'asc' as const } }, user: { select: { firstName: true, login: true } } } satisfies Prisma.WhatsAppDraftInclude;
 export const draftAction = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('update'), expectedVersion: z.number().int().min(0), fields: z.record(z.string().max(5000)), replaceBuyer:z.boolean().optional(),providerValues:z.record(z.string().max(5000)).optional(), customerName: z.string().trim().max(150).optional(), files: z.array(z.object({ id: z.string().min(1).max(100), fieldKey: z.string().max(100).nullable() }).strict()).max(30).optional() }).strict(),
+  z.object({ action: z.literal('update'), pause:z.boolean().optional(), expectedVersion: z.number().int().min(0), fields: z.record(z.string().max(5000)), replaceBuyer:z.boolean().optional(),providerValues:z.record(z.string().max(5000)).optional(), customerName: z.string().trim().max(150).optional(), files: z.array(z.object({ id: z.string().min(1).max(100), fieldKey: z.string().max(100).nullable() }).strict()).max(30).optional() }).strict(),
   z.object({action:z.literal('provider'),expectedVersion:z.number().int().min(0),values:z.record(z.string().max(5000))}).strict(),
   z.object({action:z.literal('geography'),expectedVersion:z.number().int().min(0)}).strict(),
   z.object({ action: z.literal('confirm_roles'), expectedVersion:z.number().int().min(0) }).strict(),
@@ -127,7 +127,7 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       const automatic = { ...state.automatic }; for (const key of Object.keys(action.fields)) delete automatic[key];
       const conflicts = (state.conflicts || []).filter(key => !(key in action.fields));
       const priorities = { ...state.priorities }; for (const key of Object.keys(action.fields)) delete priorities[key];
-      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...state, automatic, priorities, conflicts,...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
+      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...state, automatic, priorities, conflicts,...(action.pause?{webDepositReviewRequired:true}:{}),...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
     }
     await tx.auditLog.create({ data: { actorId, action: `WHATSAPP_DRAFT_${action.action.toUpperCase()}`, targetId: id, details: { version: draft.version, ...(viaDossierLink?{access:"DOSSIER_LINK"}:{}) } } });
   });

@@ -35,6 +35,8 @@ export function DossierPortal({id}:{id:string}) {
   const requestId = useRef(0);
   const attemptedTelegram = useRef(false);
   const refresh = useCallback(async (tryTelegram=false) => {
+    const editing=()=>!tryTelegram&&document.activeElement?.matches('.wa-field-grid :is(input,textarea,select)');
+    if(editing())return;
     const n=++requestId.current;
     try {
       const url='/api/whatsapp/drafts/'+encodeURIComponent(id)+'/portal';
@@ -58,6 +60,7 @@ export function DossierPortal({id}:{id:string}) {
       const data=await response.json();
       if(n!==requestId.current)return;
       setError('');
+      if(response.ok&&editing()&&data.draft?.status==='OPEN')return;
       if(response.ok){setPortal(data);setGate('ready');return;}
       setPortal(null);
       if(response.status===401&&!token){setGate('login');return;}
@@ -65,6 +68,9 @@ export function DossierPortal({id}:{id:string}) {
       setGate('denied');setError(data.error||'Le dossier est momentanément indisponible.');
     }catch{
       if(n!==requestId.current)return;
+      if(!tryTelegram&&accessToken.current&&document.querySelector('.wa-field-grid')){
+        setToast({message:'Connexion interrompue. Vos modifications restent à enregistrer.',error:true});return;
+      }
       setPortal(null);setGate('denied');setError('Connexion interrompue. Actualisez pour réessayer.');
     }
   },[id]);
@@ -131,18 +137,19 @@ export function DossierPortal({id}:{id:string}) {
           {order?<p><strong>{statusLabels[order.status]}</strong> · Mis à jour le {dateFR(order.updatedAt)}</p>:
             draft.status==='CANCELLED'?<p>Le dossier a été annulé. Le dépôt est fermé.</p>:
             draft.status==='SUBMITTING'?<p role="status">Envoi en cours. Le suivi s’affichera ici après la confirmation.</p>:
-            <p>Déposez vos pièces, vérifiez les informations, puis envoyez le dossier. Vous pourrez suivre la réponse sur ce même lien.</p>}
-          <ol className="dossier-steps" aria-label="Suivi du dossier">
-            <li data-done={!!order}><strong>1. Reçu par Komisio</strong><small>{order?'Dossier enregistré':draft.status==='CANCELLED'?'Dossier annulé':'Pas encore envoyé'}</small></li>
+            <p>Ajoutez vos pièces puis vérifiez les informations. Gardez ce lien pour reprendre votre dossier.</p>}
+          {order&&<ol className="dossier-steps" aria-label="Suivi du dossier">
+            <li data-done={!!order}><strong>1. Reçu par Komisio</strong><small>Dossier enregistré</small></li>
             <li data-done={!!order?.transmitted}><strong>2. Transmis au fournisseur</strong><small>{order?.transmitted?'Transmission confirmée':order?'Transmission non confirmée':'Après validation'}</small></li>
             <li data-done={!!order?.responseAvailable}><strong>3. Réponse disponible</strong><small>{order?.responseAvailable?'Voir ci-dessous':'En attente'}</small></li>
-          </ol>
+          </ol>}
+          {!portal?.readOnly&&order?.status==="PROCESSING"&&<p>Pour signaler une correction, ouvrez le dossier #{order.number} dans <a href="/?view=orders"><strong>Mes dossiers</strong></a> avec votre compte partenaire.</p>}
           {order&&<button type="button" className="button button-secondary" onClick={()=>void refresh()}>Actualiser le suivi</button>}
         </section>
         {!order&&draft.status==='OPEN'&&<>
           <section className="panel dossier-portal-card">
             <small>ÉTAPE 1</small><h2>Déposer mes pièces</h2>
-            <p>Ajoutez vos documents ici ou dans WhatsApp. La lecture démarre toute seule et préremplit le formulaire ci-dessous.</p>
+            <p>Une photo ou un PDF suffit pour lancer la lecture automatique.</p>
             {portal!.uploadAvailable?<form className="dossier-upload" onSubmit={upload}>
               <label htmlFor="pieces">Photos ou PDF, 10 Mo maximum par pièce</label>
               <input id="pieces" type="file" accept="image/jpeg,image/png,application/pdf" multiple required disabled={uploading}/>
@@ -159,7 +166,7 @@ export function DossierPortal({id}:{id:string}) {
           {(order.responseAvailable||complement)&&note&&<p className="dossier-portal-note">{note}</p>}
           {!order.responseAvailable&&!complement&&<p>Aucun retour pour le moment. Revenez sur ce même lien pour le consulter.</p>}
           {complement&&<div className="dossier-complement">
-            <h3>Ajouter la pièce demandée</h3>
+            <h3>Reprendre ce dossier</h3>
             <p>{order.events.some(e=>e.note===supplementNote)?supplementNote:'Vos pièces seront ajoutées au dossier existant pour que l’équipe les vérifie.'}</p>
             <form className="dossier-upload" onSubmit={e=>void upload(e,true)}>
               <label htmlFor="pieces-complementaires">Photos ou PDF, 10 Mo maximum par pièce</label>

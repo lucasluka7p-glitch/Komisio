@@ -1,4 +1,6 @@
 "use client";
+import {BirthInput} from './birth-input';
+import {isBirthDate,displayBirth} from '@/lib/birth-date';
 import { api, ApiError } from "@/lib/client-api";
 export { api };
 import { ClientLogin } from "./client-login";
@@ -182,6 +184,9 @@ export default function PartnerApp({
 }: {
   initialPage?: Page;
 }) {
+  const [paused,setPaused]=useState<PausedForm[]>([]);
+  const [resume,setResume]=useState<PausedForm>();
+
   const [page, setPage] = useState<Page>(initialPage),
     [services, setServices] = useState(initialServices),
     [orders, setOrders] = useState(initialOrders),
@@ -217,6 +222,7 @@ export default function PartnerApp({
   const telegramRef = useRef<(typeof import("@twa-dev/sdk"))["default"] | null>(
     null,
   );
+  useEffect(()=>{if(!selectedService)setResume(undefined)},[selectedService]);
   useEffect(() => {
     const root = document.documentElement;
     let expandedHeight = window.innerHeight;
@@ -384,6 +390,7 @@ export default function PartnerApp({
     setSelectedService(null);
     setRecharge(false);
     setPayment(null);
+    setPaused([]);setResume(undefined);
     setServices([]);
     setOrders([]);
     setTransactions([]);
@@ -693,7 +700,7 @@ export default function PartnerApp({
   };
   const visibleOrders = orders.filter(
     (o) =>
-      (orderFilter === "all" || o.status === orderFilter) &&
+      (orderFilter === "all" || o.status === orderFilter || (orderFilter==="resume"&&["ACTION_REQUIRED","QUOTE_PROPOSED","AWAITING_PAYMENT","PROCESSING","AWAITING_QUOTE"].includes(o.status))) &&
       (!orderQuery ||
         (o.reference + " " + o.serviceTitle + " " + o.customerName)
           .toLowerCase()
@@ -1073,6 +1080,18 @@ export default function PartnerApp({
                 </>
               )}
               {page === "catalogue" && <><HomeVehicleEstimator services={services} live={live} onSelect={setSelectedService} whatsappUrl={whatsappUrl} onSupport={() => setSupport(true)} /><ServiceCatalogue services={services} onSelect={setSelectedService} onHelp={() => setKomiOpen(true)} /></>}
+              {paused.length>0&&<section className="panel paused-forms">
+                <h2>À reprendre dans cet onglet</h2>
+                <p>Ces saisies sont conservées jusqu’au rechargement de la page ou à la déconnexion.</p>
+                {paused.map(item=>{
+                  const service=services.find(s=>s.id===item.serviceId);
+                  return <div key={item.key}>
+                    <strong>{service?.title||item.serviceId} · {item.name||item.answers.immatriculation||item.manual.registration||item.docs.length+" pièce(s)"}</strong>
+                    <button className="button button-primary" disabled={!service} onClick={()=>{if(service){setResume(item);setSelectedService(service)}}}>Reprendre</button>
+                    <button className="button button-secondary" onClick={()=>{if(window.confirm("Retirer cette saisie de cet onglet ?"))setPaused(old=>old.filter(v=>v.key!==item.key))}}>Retirer</button>
+                  </div>
+                })}
+              </section>}
               {page === "orders" && <WhatsAppDrafts services={services} isLive={live} notify={notify} onSubmitted={() => { if (live) void loadLiveSession().catch(error => notify(error.message, true)); }} />}
               {(page === "orders" || page === "dashboard") && (
                 <section className="panel orders-panel reseller-orders">
@@ -1097,8 +1116,9 @@ export default function PartnerApp({
                     <div className="category-tabs">
                       {[
                         { id: "all", label: "Tous" },
+                        { id: "resume", label: "À reprendre" },
                         { id: "PROCESSING", label: "En cours" },
-                        { id: "ACTION_REQUIRED", label: "Action requise" },
+                        { id: "ACTION_REQUIRED", label: "À corriger" },
                         { id: "COMPLETED", label: "Terminés" },
                         { id: "AWAITING_QUOTE", label: "À chiffrer" },
                         { id: "QUOTE_PROPOSED", label: "Devis reçus" },
@@ -1181,13 +1201,13 @@ export default function PartnerApp({
                             <td role="cell" className="card-row-action">
                               <button
                                 className="button button-secondary"
-                                aria-label={"Voir le dossier " + o.reference}
+                                aria-label={(o.status==="ACTION_REQUIRED"?"Reprendre le dossier ":"Voir le dossier ") + o.reference}
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   setSelectedOrder(o);
                                 }}
                               >
-                                Voir le dossier <ArrowUpRight size={17} />
+                                {o.status==="ACTION_REQUIRED"?"Reprendre":o.status==="PROCESSING"?"Reprendre / suivre":"Voir le dossier"} <ArrowUpRight size={17} />
                               </button>
                             </td>
                           </tr>
@@ -1430,11 +1450,20 @@ export default function PartnerApp({
       {selectedService && (
         <OrderWizard
           service={selectedService}
+          resume={resume?.serviceId===selectedService.id?resume:undefined}
+          onPause={form=>{
+            setPaused(old=>[form,...old.filter(item=>item.key!==form.key)]);
+            setSelectedService(null);
+            navigate("orders");
+          }}
           cryptoEnabled={!live || cryptoEnabled}
           balance={balance}
           live={live}
           onClose={() => setSelectedService(null)}
-          onCreated={onCreated}
+          onCreated={order=>{
+            if(resume)setPaused(old=>old.filter(item=>item.key!==resume.key));
+            return onCreated(order);
+          }}
           notify={notify}
           onPayment={setPayment}
         />
@@ -1643,7 +1672,13 @@ function readAttachment(file: File, key: string, kind: "document" | "image" | "v
   });
 }
 type WebReading={ocrStatus:string;warnings:string[];detectedKeys?:string[];extraction:Record<string,unknown>};
+type PausedForm={
+  key:string;serviceId:string;step:number;name:string;email:string;message:string;
+  manual:Record<string,string>;answers:Record<string,string>;docs:Attachment[];
+  readings:Record<string,WebReading>;
+};
 function OrderWizard({
+  resume,onPause,
   service,
   balance,
   live,
@@ -1653,6 +1688,8 @@ function OrderWizard({
   notify,
   onPayment,
 }: {
+  resume?:PausedForm;
+  onPause:(form:PausedForm)=>void;
   service: Service;
   balance: number;
   live: boolean;
@@ -1663,10 +1700,10 @@ function OrderWizard({
   onPayment: (p: Payment) => void;
 }) {
   const prefill=live&&service.category==='automobile';
-  const [readings,setReadings]=useState<Record<string,WebReading>>({});
-  const [message,setMessage]=useState('');
-  const [manual,setManual]=useState<Record<string,string>>({});
-  const [answers,setAnswers]=useState<Record<string,string>>({});
+  const [readings,setReadings]=useState<Record<string,WebReading>>(resume?.readings??{});
+  const [message,setMessage]=useState(resume?.message??'');
+  const [manual,setManual]=useState<Record<string,string>>(resume?.manual??{});
+  const [answers,setAnswers]=useState<Record<string,string>>(resume?.answers??{});
   const [routes,setRoutes]=useState<{id:string;label:string;group?:boolean}[]|null>(null);
   const [route,setRoute]=useState('');
   const [routeError,setRouteError]=useState(false);
@@ -1704,15 +1741,18 @@ function OrderWizard({
     finally{setBusy(false);}
   }
   const autoCount=provider?supplierFields.filter(f=>f.value&&!(f.key in answers)&&evidence.length).length:Object.keys(rebuilt.state.automatic||{}).length;
-  const [step, setStep] = useState(prefill&&service.documents.length?1:!service.supplierForm&&usesStructuredCustomer(service.id) && service.fields.length === 0 ? (service.documents.length ? 1 : 2) : 0),
-    [name, setName] = useState(""),
-    [email, setEmail] = useState(""),
-    [docs, setDocs] = useState<Attachment[]>([]),
+  const [step, setStep] = useState(resume?.step??(prefill&&service.documents.length?1:!service.supplierForm&&usesStructuredCustomer(service.id) && service.fields.length === 0 ? (service.documents.length ? 1 : 2) : 0)),
+    [name, setName] = useState(resume?.name??""),
+    [email, setEmail] = useState(resume?.email??""),
+    [docs, setDocs] = useState<Attachment[]>(resume?.docs??[]),
     [method] = useState<"WALLET" | "CRYPTO">("WALLET"),
     [payCurrency, setPayCurrency] = useState("usdttrc20"),
     [consent, setConsent] = useState(false),
     [busy, setBusy] = useState(false);
-  const key = useRef(crypto.randomUUID());
+  const key = useRef(resume?.key??crypto.randomUUID());
+  function pause(){
+    if(!busy)onPause({key:key.current,serviceId:service.id,step,name,email,message,manual,answers,docs,readings});
+  }
   const formRef = useRef<HTMLFormElement>(null);
   const isVehicleTransfer = isVehicleTransferService(service.id);
   const structuredCustomer = usesStructuredCustomer(service.id);
@@ -1864,9 +1904,9 @@ function OrderWizard({
   }
   return (
     <Modal
-      title="Nouveau dossier"
+      title={resume?"Reprendre le dossier":"Nouveau dossier"}
       subtitle={service.title}
-      onClose={onClose}
+      onClose={()=>{if(!busy)onClose()}}
       wide
     >
       <div
@@ -1901,10 +1941,10 @@ function OrderWizard({
               <p>Les valeurs issues des pièces restent modifiables. Contrôlez les identités et la plaque avant validation.</p>
               {!!rebuilt.state.conflicts?.length&&<p>Des informations diffèrent entre les pièces. Vérifiez les champs laissés vides.</p>}
             </div></div>}
-            {problems.length>0&&<div className="notice" role="alert"><Info size={17}/><div>{problems.map(issue=><p key={issue}>{issue}</p>)}</div></div>}
+
             <div className="form-grid">
               {provider&&supplierFields.map(f=><label key={f.key} className="form-field">
-                {f.label} {f.required&&<span>*</span>}
+                {f.label.replace("AAAA-MM-JJ","JJ/MM/AAAA")} {f.required&&<span>*</span>}
                 {f.type==='select'?<select disabled={busy} required={f.required} value={f.value} onChange={event=>{
                    const next={...answers,[f.key]:event.target.value};
                    const visible=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.title,customerName:'',fields:source},next).fields;
@@ -1912,7 +1952,7 @@ function OrderWizard({
                 }}>
                   <option value="">Choisir…</option>
                   {f.options?.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>:<input disabled={busy} required={f.required} type={f.type} maxLength={500}
+                </select>:isBirthDate(f.key)?<BirthInput disabled={busy} required={f.required} value={answers[f.key]??f.value} yearOnly={f.type!=="date"} change={value=>setAnswers(old=>({...old,[f.key]:value}))}/>:<input disabled={busy} required={f.required} type={f.type} maxLength={500}
                   value={answers[f.key]??f.value} placeholder={f.label}
                   onChange={event=>setAnswers({...answers,[f.key]:event.target.value})}/>}
               </label>)}
@@ -1942,7 +1982,7 @@ function OrderWizard({
               {!provider&&service.fields.map((f) => (
                 <label key={f.key} className="form-field">
                   {f.label} {f.required && <span>*</span>}
-                  {f.type === "textarea" ? (
+                  {isBirthDate(f.key)?<BirthInput required={f.required} value={fields[f.key]||""} change={value=>setFields({...fields,[f.key]:value})}/>:f.type === "textarea" ? (
                     <textarea
                       required={f.required}
                       value={fields[f.key] || ""}
@@ -1992,6 +2032,7 @@ function OrderWizard({
                 </label>
               ))}
             </div>
+            {problems.length>0&&<div className="notice" role="alert"><Info size={17}/><div>{problems.map(issue=><p key={issue}>{issue}</p>)}</div></div>}
           </div>
         )}
         {step === 1 && (
@@ -2076,7 +2117,7 @@ function OrderWizard({
             <div className="web-review">
               <h3>Vérifiez votre dossier</h3>
               <dl>{(provider?supplierFields.map(f=>({key:f.key,label:f.label,value:f.options?.find(o=>o.value===f.value)?.label||f.value})):service.fields.map(f=>({...f,value:fields[f.key]})))
-                .filter(f=>f.value).map(f=><div key={f.key}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>
+                .filter(f=>f.value).map(f=><div key={f.key}><dt>{f.label}</dt><dd>{isBirthDate(f.key)?displayBirth(f.value):f.value}</dd></div>)}</dl>
               {docs.length>0&&<p>{docs.length} pièce(s) jointe(s) · {docs.map(d=>d.name).join(' · ')}</p>}
               {live&&<div className="web-destination">
                 <strong>Réception du résultat</strong>
@@ -2114,6 +2155,7 @@ function OrderWizard({
             )}
           </div>
         )}
+        <button type="button" className="button button-secondary pause-form" disabled={busy} onClick={pause}>Mettre en pause dans cet onglet</button>
         <div className="modal-footer">
           <button
             type="button"
@@ -2122,7 +2164,7 @@ function OrderWizard({
             onClick={() => {setConsent(false);if(stepIndex===0)onClose();else setStep(visibleSteps[stepIndex-1].id);}}
           >
             {stepIndex === 0 ? (
-              "Annuler"
+              "Fermer"
             ) : (
               <>
                 <ArrowLeft size={15} /> Retour
@@ -2255,6 +2297,8 @@ function OrderDetail({
         <Status status={order.status} />
         <span>Créé le {dateFR(order.createdAt)}</span>
       </div>
+      {(order.status==="ACTION_REQUIRED"||order.status==="PROCESSING")&&<button type="button" className="button button-primary" onClick={e=>e.currentTarget.closest(".modal")?.querySelector<HTMLFormElement>(".response-form")?.scrollIntoView({block:"start"})}>{order.status==="PROCESSING"?"Ajouter un complément":"Corriger ce dossier"}</button>}
+      {order.status==="PROCESSING"&&<p className="muted">Dossier en traitement. Suivez son avancement ici sans effectuer un second dépôt.</p>}
       <OrderQuote order={order} live={live} onUpdate={onUpdate} notify={notify} />
       <OriginalDocumentPanel key={order.id} order={order} live={live} onUpdate={onUpdate} notify={notify} />
       <div className="detail-grid">
@@ -2347,13 +2391,14 @@ function OrderDetail({
           ))}</div>
         </div>
       )}
-      {order.status === "ACTION_REQUIRED" && (
+      {(order.status === "ACTION_REQUIRED"||order.status==="PROCESSING") && (
         <form onSubmit={reply} className="response-form">
           <h3>Compléter mon dossier</h3>
+          <p>Indiquez les informations à corriger. L’équipe les vérifiera sur ce dossier. Toute pièce jointe est transmise dès sa sélection.</p>
           <label className="form-field">
             Votre message
             <textarea
-              value={response}
+              value={response} maxLength={4000} disabled={busy}
               onChange={(e) => setResponse(e.target.value)}
               placeholder="Un message pour l’équipe…"
             />

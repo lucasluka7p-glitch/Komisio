@@ -1,0 +1,52 @@
+// Run with Playwright WebKit and the standalone build listening on 127.0.0.1:3712. All APIs use fixtures.
+const {webkit,devices}=require("playwright"),assert=require('node:assert/strict');
+(async()=>{
+ const b=await webkit.launch(),p=await b.newPage({...devices['iPhone 13']});
+ p.setDefaultTimeout(4500);
+ const base='http://127.0.0.1:3712';
+ const fields=[{key:'birthDate',type:'date',label:'Date de naissance',required:true}];
+ const service={id:'test',category:'administratif',name:'Service fictif',priceCents:1000,description:'Fictif',fields,requiredDocuments:[],turnaround:'24h',active:true};
+ const draft={id:'test',number:5,serviceId:service.id,version:1,fields:{},service,files:[],status:'OPEN'};
+ const provider={fields:[{key:'dateNaissance',type:'date',value:'',label:'Date de naissance',required:true}]};
+ const orders=['PROCESSING','ACTION_REQUIRED','COMPLETED'].map((status,i)=>({status,id:'o'+i,number:i+1,customerName:'Test',serviceName:service.name,serviceId:service.id,createdAt:new Date().toISOString(),priceCents:1000,events:[],fields:{}}));
+ const writes=[],errors=[];
+ p.on('pageerror',e=>errors.push(e.message));
+ await p.route('**/*',async r=>{
+  const target=new URL(r.request().url());
+  if(target.origin!==base)return r.abort();
+  if(!target.pathname.startsWith('/api/'))return r.continue();
+  const req=r.request(),url=new URL(req.url()).pathname;
+  if(req.method()!=='GET'){
+   const data=req.postDataJSON();writes.push(data);
+   if(data.pause){draft.version++;provider.fields[0].value=data.providerValues.dateNaissance}
+  }
+  const json= url.endsWith('/portal')?{draft,queued:0,files:0,uploadAvailable:false}:url.endsWith('drafts/test')?{draft,provider}:url.endsWith('/me')?{user:{id:'test',role:'PARTNER',firstName:'Test',balanceCents:5000}}:url.endsWith('/orders')?orders:url.endsWith('/catalog')?[service]:url.endsWith('/drafts')?{drafts:[draft]}:{};
+  await r.fulfill({json})
+ });
+ try{
+ await p.goto(base+'/dossier-whatsapp/test');
+ const f=p.locator('input[placeholder="JJ/MM/AAAA"]');
+ await f.waitFor();await f.scrollIntoViewIfNeeded();
+ assert.equal(await f.evaluate(e=>getComputedStyle(e).fontSize),'16px');
+ await f.tap();
+ await f.fill('31021990');await p.getByText('Enregistrer pour plus tard').click();await p.locator('.wa-error').waitFor();assert.equal(writes.length,0);
+ await f.fill('09041990');await f.blur();assert.equal(await f.inputValue(),'09/04/1990');
+ await p.getByText('Enregistrer pour plus tard').click();await p.getByText(/Brouillon enregistré/).waitFor();
+ assert.equal(writes.length,1);assert.equal(writes[0].providerValues.dateNaissance,'1990-04-09');
+ await p.reload();await f.waitFor();assert.equal(await f.inputValue(),'09/04/1990');
+ await f.tap(); const top=await f.evaluate(e=>e.getBoundingClientRect().top+scrollY);
+ await f.fill('30111992');await p.waitForTimeout(4700);
+ assert.equal(await f.evaluate(e=>e.getBoundingClientRect().top+scrollY),top);assert(await f.evaluate(e=>document.activeElement===e));assert.equal(await f.inputValue(),'30111992');
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+ await p.goto(base+'/?view=orders');await p.getByText('À reprendre',{exact:true}).first().click();
+ await p.getByLabel('Reprendre le dossier 2').click();await p.getByText('Corriger ce dossier').click();await p.locator('.response-form textarea').fill('Test');await p.keyboard.press('Escape');
+ await p.getByLabel('Voir le dossier 1').click();await p.getByText('Ajouter un complément',{exact:true}).click();
+ await p.locator('.response-form textarea').fill('Complément fictif');await p.keyboard.press('Escape');
+ await p.getByText('Tous',{exact:true}).click();await p.getByLabel('Voir le dossier 3').click();
+ assert.equal(await p.locator('.response-form').count(),0);
+ await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();await f.fill('29022000');await p.getByText('Mettre en pause dans cet onglet').click();
+ await p.getByText('Reprendre',{exact:true}).first().click();await f.waitFor();assert.equal(await f.inputValue(),'29/02/2000');console.log('wizard pause OK');
+ assert.deepEqual(errors,[]);assert.equal(writes.length,1);
+ }catch(e){console.error(errors,e.message);process.exitCode=1}
+ finally{await b.close()}
+})()
