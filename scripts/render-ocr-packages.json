@@ -1,0 +1,276 @@
+{
+  "distribution": "debian-bookworm",
+  "architecture": "amd64",
+  "packages": {
+    "libbrotli1": {
+      "version": "1.0.9-2+deb12u1",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/b/brotli/libbrotli1_1.0.9-2+deb12u1_amd64.deb",
+      "sha256": "e27b3d655fa6fadd7a56f706687e94573c0af68b7d6df394a32a381a3a6c6d8b",
+      "bytes": 274704
+    },
+    "libbz2-1.0": {
+      "version": "1.0.8-5+b1",
+      "url": "https://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-5+b1_amd64.deb",
+      "sha256": "54149da3f44b22d523b26b692033b84503d822cc5122fed606ea69cc83ca5aeb",
+      "bytes": 47348
+    },
+    "libcurl4": {
+      "version": "7.88.1-10+deb12u15",
+      "url": "https://deb.debian.org/debian/pool/main/c/curl/libcurl4_7.88.1-10+deb12u15_amd64.deb",
+      "sha256": "3042904de01f9c4fbdcf1452b8f81abedcf2b015f9b9deba109063322b5bd68b",
+      "bytes": 392184
+    },
+    "libsasl2-2": {
+      "version": "2.1.28+dfsg-10+deb12u1",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg-10+deb12u1_amd64.deb",
+      "sha256": "d6f20408e2be92ebd9f5e3b1c1935b075efb3f03abb5f48f7b991a0ad3e2d6a5",
+      "bytes": 59908
+    },
+    "libcom-err2": {
+      "version": "1.47.0-2+b2",
+      "url": "https://deb.debian.org/debian/pool/main/e/e2fsprogs/libcom-err2_1.47.0-2+b2_amd64.deb",
+      "sha256": "a2bac7015e78fbc0c504df3e441f3a22292f1d2d77f9ccda760057f3690e22f2",
+      "bytes": 20044
+    },
+    "libgif7": {
+      "version": "5.2.1-2.5+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/g/giflib/libgif7_5.2.1-2.5+deb12u1_amd64.deb",
+      "sha256": "9131bc6c90b3d9695c8b1811ca2f42a65f3611aaba10d71a5c7ad14f04a3ab71",
+      "bytes": 42956
+    },
+    "libgmp10": {
+      "version": "2:6.2.1+dfsg1-1.1",
+      "url": "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb",
+      "sha256": "187aedef2ed763f425c1e523753b9719677633c7eede660401739e9c893482bd",
+      "bytes": 562588
+    },
+    "libgnutls30": {
+      "version": "3.7.9-2+deb12u7",
+      "url": "https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+      "sha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e",
+      "bytes": 1409084
+    },
+    "libicu72": {
+      "version": "72.1-3+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/i/icu/libicu72_72.1-3+deb12u1_amd64.deb",
+      "sha256": "f7f6f99c6d7b025914df2447fc93e11d22c44c0c8bdd8b6f36691c9e7ddcef88",
+      "bytes": 9376124
+    },
+    "libjbig0": {
+      "version": "2.1-6.1",
+      "url": "https://deb.debian.org/debian/pool/main/j/jbigkit/libjbig0_2.1-6.1_amd64.deb",
+      "sha256": "6b07c77b700a615642888a82ba92a7e7c429d04b9c8669c62b2263f15c4c4059",
+      "bytes": 31704
+    },
+    "libkeyutils1": {
+      "version": "1.6.3-2",
+      "url": "https://deb.debian.org/debian/pool/main/k/keyutils/libkeyutils1_1.6.3-2_amd64.deb",
+      "sha256": "cfac89e6a7a54ff3c6a4f843310e25efeddaa771baeae470bd98bd588c373563",
+      "bytes": 8808
+    },
+    "libgssapi-krb5-2": {
+      "version": "1.20.1-2+deb12u5",
+      "url": "https://deb.debian.org/debian/pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2+deb12u5_amd64.deb",
+      "sha256": "d8b87aea91b956b416c01a28c44ff6228315ae3b73de40acddac3dc5043607d2",
+      "bytes": 135168
+    },
+    "libk5crypto3": {
+      "version": "1.20.1-2+deb12u5",
+      "url": "https://deb.debian.org/debian/pool/main/k/krb5/libk5crypto3_1.20.1-2+deb12u5_amd64.deb",
+      "sha256": "7b6e47d15c5c9cdcd456137533d8308aeba608a54cec73b28bd59bfc4b54cf06",
+      "bytes": 79712
+    },
+    "libkrb5-3": {
+      "version": "1.20.1-2+deb12u5",
+      "url": "https://deb.debian.org/debian/pool/main/k/krb5/libkrb5-3_1.20.1-2+deb12u5_amd64.deb",
+      "sha256": "c90801be09701af221b54dd502a59cb378b7284ff31e480738baca317d2f7653",
+      "bytes": 332280
+    },
+    "libkrb5support0": {
+      "version": "1.20.1-2+deb12u5",
+      "url": "https://deb.debian.org/debian/pool/main/k/krb5/libkrb5support0_1.20.1-2+deb12u5_amd64.deb",
+      "sha256": "8b9c05f2d8d461a10d657b118f572af5bf8fd6c8f93dcef81e852c5ab0f428ab",
+      "bytes": 33212
+    },
+    "liblept5": {
+      "version": "1.82.0-3+b3",
+      "url": "https://deb.debian.org/debian/pool/main/l/leptonlib/liblept5_1.82.0-3+b3_amd64.deb",
+      "sha256": "cddc18cffc38bb1839f2b5336822646b34dafc5dd40468b658d26c20e0eb97af",
+      "bytes": 1049560
+    },
+    "liblerc4": {
+      "version": "4.0.0+ds-2",
+      "url": "https://deb.debian.org/debian/pool/main/l/lerc/liblerc4_4.0.0+ds-2_amd64.deb",
+      "sha256": "771f5c47ca69f24ca61e4be0c98c5912b182ce442f921697d17a472f3ded5c9c",
+      "bytes": 170368
+    },
+    "libarchive13": {
+      "version": "3.6.2-1+deb12u5",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/liba/libarchive/libarchive13_3.6.2-1+deb12u5_amd64.deb",
+      "sha256": "45419b8c7646c1af12783ae31906ce2da4c465c1a948b01f8f44152d8269f403",
+      "bytes": 345488
+    },
+    "libdeflate0": {
+      "version": "1.14-1",
+      "url": "https://deb.debian.org/debian/pool/main/libd/libdeflate/libdeflate0_1.14-1_amd64.deb",
+      "sha256": "3d4b39f94317b64a860db8a7a8b581b555124cd461fe07ec0d347edbdb9f6683",
+      "bytes": 61416
+    },
+    "libidn2-0": {
+      "version": "2.3.3-1+b1",
+      "url": "https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_amd64.deb",
+      "sha256": "d50716d5824083d667427817d506b45d3f59dc77e1ca52de000f3f62d4918afa",
+      "bytes": 123636
+    },
+    "libjpeg62-turbo": {
+      "version": "1:2.1.5-2",
+      "url": "https://deb.debian.org/debian/pool/main/libj/libjpeg-turbo/libjpeg62-turbo_2.1.5-2_amd64.deb",
+      "sha256": "95ec30140789a342add8f8371ed018924de51b539056522b66f207b25cba9cad",
+      "bytes": 166332
+    },
+    "libpng16-16": {
+      "version": "1.6.39-2+deb12u6",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/libp/libpng1.6/libpng16-16_1.6.39-2+deb12u6_amd64.deb",
+      "sha256": "940b91d40d51c825de7f7aa133aecff1ffa25a91f12cb6aa6926c9ad55cd640c",
+      "bytes": 277048
+    },
+    "libpsl5": {
+      "version": "0.21.2-1",
+      "url": "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_amd64.deb",
+      "sha256": "4f0d35610204e4e754b057748719744114621f2f6f4202d846c314860a981afb",
+      "bytes": 58684
+    },
+    "libssh2-1": {
+      "version": "1.10.0-3+deb12u1",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/libs/libssh2/libssh2-1_1.10.0-3+deb12u1_amd64.deb",
+      "sha256": "fff72a194e493f88e100a2567e22472bb4ab828d429c2956965c6f2f134f1b3a",
+      "bytes": 175976
+    },
+    "libtasn1-6": {
+      "version": "4.19.0-2+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_amd64.deb",
+      "sha256": "2c27c613b69be248d09432839ea3d3382f6ee27fabaa65987aa2d884cd00afda",
+      "bytes": 48596
+    },
+    "libunistring2": {
+      "version": "1.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring2_1.0-2_amd64.deb",
+      "sha256": "d466bbfe011d764d793c1d9d777cad9c7cf65b938e11598f27408171ad95a951",
+      "bytes": 436708
+    },
+    "libwebp7": {
+      "version": "1.2.4-0.2+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebp7_1.2.4-0.2+deb12u1_amd64.deb",
+      "sha256": "7259b7ce46444694ce536360ad53acb68eb3b47a7ff81d7b1b8a3939b2ac9918",
+      "bytes": 285512
+    },
+    "libwebpdemux2": {
+      "version": "1.2.4-0.2+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebpdemux2_1.2.4-0.2+deb12u1_amd64.deb",
+      "sha256": "7d622d3cd1413fe55a2d3baaa32e0dfeba88bc511b1058dbe64562e2a9d7c176",
+      "bytes": 99408
+    },
+    "libwebpmux3": {
+      "version": "1.2.4-0.2+deb12u1",
+      "url": "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebpmux3_1.2.4-0.2+deb12u1_amd64.deb",
+      "sha256": "cc7d04d56ff8112ef5ed94050b0a440a9b4cea9d1d6f97e2a4016c8cc042c2f1",
+      "bytes": 109492
+    },
+    "libxml2": {
+      "version": "2.9.14+dfsg-1.3~deb12u6",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3~deb12u6_amd64.deb",
+      "sha256": "4460e39dda10a815881374217cde08474747cfa018358cd8612c14b390eff53b",
+      "bytes": 688760
+    },
+    "libzstd1": {
+      "version": "1.5.4+dfsg2-5",
+      "url": "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd1_1.5.4+dfsg2-5_amd64.deb",
+      "sha256": "6315b5ac38b724a710fb96bf1042019398cb656718b1522279a5185ed39318fa",
+      "bytes": 290036
+    },
+    "libhogweed6": {
+      "version": "3.8.1-2",
+      "url": "https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6_3.8.1-2_amd64.deb",
+      "sha256": "ed8185c28b2cb519744a5a462dcd720d3b332c9b88a1d0002eac06dc8550cb94",
+      "bytes": 327524
+    },
+    "libnettle8": {
+      "version": "3.8.1-2",
+      "url": "https://deb.debian.org/debian/pool/main/n/nettle/libnettle8_3.8.1-2_amd64.deb",
+      "sha256": "45922e6e289ffd92f0f92d2bb9159e84236ff202d552a461bf10e5335b3f0261",
+      "bytes": 287764
+    },
+    "libnghttp2-14": {
+      "version": "1.52.0-1+deb12u3",
+      "url": "https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1+deb12u3_amd64.deb",
+      "sha256": "5a5736cee57e51c1baed869979e6ecdbc6495e939e33203d6cfe3b6e5a149e3f",
+      "bytes": 72404
+    },
+    "libopenjp2-7": {
+      "version": "2.5.0-2+deb12u3",
+      "url": "https://deb.debian.org/debian/pool/main/o/openjpeg2/libopenjp2-7_2.5.0-2+deb12u3_amd64.deb",
+      "sha256": "a127e2f1741d66bdddb6393a718e3cbec327d53f88c89b859b1f8d73f64cf635",
+      "bytes": 189312
+    },
+    "libldap-2.5-0": {
+      "version": "2.5.13+dfsg-5",
+      "url": "https://deb.debian.org/debian/pool/main/o/openldap/libldap-2.5-0_2.5.13+dfsg-5_amd64.deb",
+      "sha256": "4b6c30f6554149c594628d945edc6003f0eea8d0cc1341638c0e71375db147ed",
+      "bytes": 183248
+    },
+    "libp11-kit0": {
+      "version": "0.24.1-2",
+      "url": "https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_amd64.deb",
+      "sha256": "251330faddbf013f060fcdb41f4b0c037c8a6e89ba7c09b04bfcc4e3f0807b22",
+      "bytes": 345080
+    },
+    "librtmp1": {
+      "version": "2.4+20151223.gitfa8646d.1-2+b2",
+      "url": "https://deb.debian.org/debian/pool/main/r/rtmpdump/librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb",
+      "sha256": "e1f69020dc2c466e421ec6a58406b643be8b5c382abf0f8989011c1d3df91c87",
+      "bytes": 60824
+    },
+    "libtesseract5": {
+      "version": "5.3.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract/libtesseract5_5.3.0-2_amd64.deb",
+      "sha256": "19b1719f30235eaf209866b219d4dbdd4dddd813758a8d5b9715c78c40702ff1",
+      "bytes": 1278876
+    },
+    "tesseract-ocr": {
+      "version": "5.3.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract/tesseract-ocr_5.3.0-2_amd64.deb",
+      "sha256": "311fed91c7311cfee54c28a0f21d700377b8131a9d114628d36d2563f99e1730",
+      "bytes": 402216
+    },
+    "tesseract-ocr-eng": {
+      "version": "1:4.1.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-eng_4.1.0-2_all.deb",
+      "sha256": "9242d054563262398f8cf41fbd96fcc72f9dde70db16de18539882a6cff74f9d",
+      "bytes": 1593640
+    },
+    "tesseract-ocr-fra": {
+      "version": "1:4.1.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-fra_4.1.0-2_all.deb",
+      "sha256": "9987c4124bc6ee3f49d89710735cd5493a02b6c66f85c92385234dfc4de9b4ec",
+      "bytes": 529500
+    },
+    "libtiff6": {
+      "version": "4.5.0-6+deb12u4",
+      "url": "https://deb.debian.org/debian/pool/main/t/tiff/libtiff6_4.5.0-6+deb12u4_amd64.deb",
+      "sha256": "255cd1d9f204355c366638ee21756234a8d43c03a3de18a5af6cdd94765b5053",
+      "bytes": 316172
+    },
+    "liblzma5": {
+      "version": "5.4.1-1+deb12u2",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/x/xz-utils/liblzma5_5.4.1-1+deb12u2_amd64.deb",
+      "sha256": "3d8c29c8c21ec6007635e1b2591edf98b771c9572a085968f47452b33040f384",
+      "bytes": 205796
+    },
+    "tesseract-ocr-osd": {
+      "version": "1:4.1.0-2",
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract-lang/tesseract-ocr-osd_4.1.0-2_all.deb",
+      "sha256": "72cc0ba5a04e4d38e5d7901ae2f0319f4941fddaa4a77d1a86110909c036bacb",
+      "bytes": 2992152
+    }
+  }
+}

@@ -1,0 +1,59 @@
+/* Komi is a local navigation guide: no external chat, personal-data access or network call. */
+.komi-avatar { display: inline-grid; place-items: center; width: 114px; height: 114px; flex-shrink: 0; position: relative; }
+.komi-avatar img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 7px 8px #0b35601a); animation: komi-float 4s ease-in-out 3; transform-origin: 50% 85%; }
+.komi-avatar.is-small { width: 60px; height: 60px; }
+@keyframes komi-float { 0%,100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-5px) rotate(2deg); } }
+@keyframes komi-wave { 0%,100% { transform: rotate(0); } 30% { transform: rotate(-8deg); } 70% { transform: rotate(6deg); } }
+.komi-launcher { position: fixed; z-index: 65; bottom: 25px; right: 26px; display: flex; align-items: center; gap: 5px; min-height: 62px; padding: 0 15px 0 3px; border-radius: 23px; border: 1px solid #b7d8fa; background: #fff; box-shadow: 0 7px 30px #12396620; color: #10213e; }
+.komi-launcher > span:not(.komi-avatar) { display: flex; flex-direction: column; text-align: left; gap: 2px; padding-right: 10px; }
+.komi-launcher strong { font-family: Manrope,sans-serif; font-size: 14px; }.komi-launcher small { font-size: 10px; color: #5d708d; }
+.komi-launcher:hover .komi-avatar img, .komi-launcher:focus-visible .komi-avatar img { animation: komi-wave .6s ease; }
+.komi-catalogue-invite { width: 100%; display: flex; align-items: center; gap: 15px; text-align: left; margin: 0 0 24px; padding: 4px 24px 4px 10px; border-radius: 20px; border: 1px solid var(--cat-line); background: linear-gradient(110deg,var(--cat-blue-soft),var(--cat-bg) 70%); }
+.komi-catalogue-invite > span:not(.komi-avatar):not(.komi-invite-action) { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.komi-catalogue-invite small { font-size: 8px; color: var(--cat-green); letter-spacing: 1.3px; font-weight: 750; }
+.komi-catalogue-invite strong { font-family: Manrope,sans-serif; font-size: 16px; line-height: 1.5; font-weight: 750; color: var(--cat-ink); letter-spacing: -.3px; }
+.komi-catalogue-invite span span { font-size: 12px; color: var(--cat-muted); line-height: 1.7; }
+.komi-invite-action { display: flex; align-items: center; justify-content: center; gap: 9px; flex-shrink: 0; margin-left: auto; background: #075fe9; color: white; min-height: 44px; border-radius: 10px; padding: 10px 14px; font-size: 12px; font-weight: 650; }
+.komi-panel,.komi-step-help { --komi-bg: #fff; --komi-soft:#f0f6ff; --komi-ink:#10213e; --komi-muted:#5d708d; --komi-line:#dce6f4; --komi-accent:#0757ca; color: var(--komi-ink); }
+html[data-theme="dark"] :is(.komi-panel,.komi-step-help) { --komi-bg:#111e32; --komi-soft:#152c46; --komi-ink:#e8f0ff; --komi-muted:#a5b6cf; --komi-line:#2c4261; --komi-accent:#8ebfff; }
+html[data-theme="dark"] .komi-launcher { background:#14253e; color:#e8f0ff; border-color:#3b6089; box-shadow:0 7px 30px #0005; }
+html[data-theme="dark"] .komi-launcher small { color:#a5b6cf; }
+.komi-welcome { display:flex; align-items:center; gap:14px; padding-bottom:20px; }
+.komi-welcome > div { min-width:0; }.komi-eyebrow { font-size:8px; font-weight:750; color:var(--komi-accent); letter-spacing:1.2px; }
+.komi-welcome h3 { font-size:20px; font-weight:750; letter-spacing:-.6px; line-height:1.4; margin:7px 0; }
+.komi-welcome p { font-size:12px; line-height:1.85; color:var(--komi-muted); }
+.komi-task { display:flex; align-items:center; width:100%; gap:13px; padding:16px; min-height:80px; text-align:left; border:1px solid var(--komi-line); border-radius:14px; margin-bottom:11px; color:var(--komi-accent); background:var(--komi-bg); }
+.komi-task-featured { background:var(--komi-soft); }.komi-task > svg { flex-shrink:0; }.komi-task > span { flex:1; min-width:0; }.komi-task strong { display:block; font-size:13px; color:var(--komi-ink); font-weight:700; }.komi-task small { display:block; font-size:11px; line-height:1.7; color:var(--komi-muted); margin-top:4px; }
+.komi-task:hover,.komi-service-list > button:hover { border-color:var(--komi-accent); }
+.komi-tip { display:flex; align-items:flex-start; gap:10px; border-radius:12px; background:var(--komi-soft); padding:15px; margin:18px 0; color:var(--komi-accent); }.komi-tip > svg { flex-shrink:0; margin-top:3px; }.komi-tip p { color:var(--komi-muted); font-size:11px; line-height:1.85; }
+.komi-panel-footer { border-top:1px solid var(--komi-line); padding-top:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; color:var(--komi-muted); font-size:10px; }.komi-panel-footer button { display:flex; align-items:center; gap:5px; color:var(--komi-accent); min-height:44px; font-size:10px; }
+.komi-back { display:flex; align-items:center; gap:7px; color:var(--komi-accent); font-size:12px; min-height:44px; margin-bottom:10px; }
+.komi-search { display:flex; align-items:center; gap:10px; padding:4px 12px; min-height:50px; border:1px solid var(--komi-line); border-radius:12px; color:var(--komi-accent); background:var(--komi-soft); }.komi-search input { width:100%; min-width:0; min-height:42px; background:transparent; border:0; padding:0; color:var(--komi-ink); font-size:16px; box-shadow:none; }
+.komi-section-pills { display:flex; flex-wrap:wrap; gap:7px; margin:14px 0; }.komi-section-pills button { padding:9px 11px; min-height:44px; border:1px solid var(--komi-line); color:var(--komi-muted); background:var(--komi-bg); border-radius:9px; font-size:10px; text-align:left; }.komi-section-pills button[aria-pressed="true"] { background:var(--komi-soft); color:var(--komi-accent); border-color:var(--komi-accent); }
+.komi-result-count { font-size:11px; color:var(--komi-muted); margin-bottom:10px; }.komi-service-list { display:grid; gap:8px; margin-bottom:18px; }.komi-service-list > button { display:flex; align-items:center; gap:12px; justify-content:space-between; text-align:left; border:1px solid var(--komi-line); padding:14px; min-height:70px; border-radius:12px; color:var(--komi-accent); background:var(--komi-bg); }.komi-service-list strong { color:var(--komi-ink); font-size:12px; font-weight:650; display:block; line-height:1.6; }.komi-service-list small { display:block; color:var(--komi-muted); font-size:11px; margin-top:5px; }.komi-service-list > p { font-size:12px; line-height:1.8; color:var(--komi-muted); padding:15px; }.komi-service-list svg { flex-shrink:0; }
+.komi-service-summary { background:var(--komi-soft); padding:16px; border-radius:12px; display:flex; align-items:center; gap:8px 15px; flex-wrap:wrap; }.komi-service-summary span { font-size:11px; color:var(--komi-muted); }.komi-service-summary strong { font-size:21px; font-weight:750; margin-left:auto; }.komi-service-summary small { width:100%; color:var(--komi-muted); font-size:10px; }
+.komi-checklist { margin:22px 0; }.komi-checklist h4 { display:flex; gap:7px; align-items:center; font-size:13px; font-weight:700; margin-bottom:12px; }.komi-checklist ul { list-style:none; padding:0; margin:0; }.komi-checklist li { display:flex; align-items:flex-start; gap:9px; padding:11px 0; border-bottom:1px solid var(--komi-line); font-size:12px; line-height:1.7; }.komi-checklist li > svg { flex-shrink:0; color:var(--komi-accent); margin-top:3px; }.komi-checklist li > span { flex:1; min-width:0; }.komi-checklist small { color:var(--komi-muted); font-size:10px; }.komi-checklist p { color:var(--komi-muted); font-size:12px; line-height:1.9; }
+.komi-primary { width:100%; display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:48px; padding:12px 16px; color:white; background:#075fe9; border-radius:11px; font-size:13px; font-weight:650; margin:20px 0; }
+.komi-step-help { display:flex; gap:9px; align-items:center; margin:15px 0; padding:6px 14px 6px 5px; background:var(--komi-soft); border:1px solid var(--komi-line); border-radius:14px; }.komi-step-help > div { flex:1; min-width:0; }.komi-step-help button { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:5px 12px; text-align:left; width:100%; min-height:44px; font-size:12px; color:var(--komi-ink); font-weight:650; }.komi-step-help button span { color:var(--komi-accent); font-size:10px; font-weight:500; }.komi-step-help p { color:var(--komi-muted); font-size:11px; line-height:1.8; padding-bottom:10px; }
+html[data-komi-motion="off"] .komi-avatar img { animation:none !important; }
+@media(max-width:640px) {
+  .komi-launcher { right:14px; bottom:calc(84px + env(safe-area-inset-bottom)); min-height:56px; border-radius:18px; padding:0 8px 0 0; gap:0; }
+  .komi-launcher .komi-avatar { width:53px; height:53px; }.komi-launcher > svg,.komi-launcher small { display:none; }.komi-launcher > span:not(.komi-avatar) { padding-right:4px; }.komi-launcher strong { font-size:12px; }
+  .komi-catalogue-invite { gap:5px; padding:9px 12px 9px 3px; border-radius:16px; margin-bottom:22px; flex-wrap:wrap; }.komi-catalogue-invite .komi-avatar { width:86px; height:90px; }.komi-catalogue-invite > span:not(.komi-avatar):not(.komi-invite-action) { flex:1; }.komi-catalogue-invite strong { font-size:13px; }.komi-catalogue-invite span span { font-size:10px; }.komi-catalogue-invite small { font-size:7px; }.komi-invite-action { background:transparent; color:var(--cat-blue-text); padding:0 0 0 88px; justify-content:flex-start; width:100%; margin-top:-6px; min-height:36px; font-size:11px; }
+  .komi-welcome { align-items:flex-start; gap:6px; }.komi-welcome .komi-avatar { width:85px; height:95px; }.komi-welcome h3 { font-size:17px; }.komi-welcome p { font-size:11px; }.komi-task { gap:10px; padding:14px; }.komi-task small { font-size:10px; }
+}
+@media(prefers-reduced-motion:reduce) { .komi-avatar img { animation:none !important; } }
+@media (max-width: 800px) {
+  .app-shell .komi-launcher { display: none; }
+  .mobile-bottom-nav .komi-avatar.is-small { width: 31px; height: 31px; }
+  .mobile-bottom-nav .komi-avatar img { animation: none; }
+}
+@media(max-width:640px) {
+ .komi-catalogue-invite .komi-avatar { width:80px; height:84px; }
+ .komi-catalogue-invite > span:not(.komi-avatar):not(.komi-invite-action) > span { display:none; }
+ .komi-invite-action { padding-left:83px; margin-top:-23px; min-height:40px; }
+}
+@media(max-width:640px) {
+ .komi-launcher { width:56px; height:56px; min-height:56px; padding:0; justify-content:center; }
+ .komi-launcher > span:not(.komi-avatar) { display:none; }
+}

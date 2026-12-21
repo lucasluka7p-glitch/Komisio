@@ -1,0 +1,59 @@
+.wa-drafts { padding: 24px; margin: 22px 0; min-width: 0; }
+.wa-drafts-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+.wa-eyebrow { color: var(--green); display: flex; align-items: center; gap: 7px; font-size: 10px; font-weight: 750; letter-spacing: 1.25px; }
+.wa-drafts h2 { color: var(--ink); font-size: 21px; line-height: 1.3; letter-spacing: -.5px; margin: 11px 0 8px; }
+.wa-drafts-heading p, .wa-empty p { font-size: 12px; color: var(--muted); line-height: 1.7; }
+.wa-notice { padding: 12px 15px; background: var(--accent-light); border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.wa-error { margin: 14px 0; color: #bb3547; border: 1px solid #bb3547; padding: 12px 15px; border-radius: 12px; font-size: 12px; overflow-wrap: anywhere; }
+html[data-theme="dark"] .wa-error { color: #ff9eaa; border-color: #9b4f5e; }
+.wa-loading { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 15px 0; }
+.wa-empty { text-align: center; padding: 24px 12px; display: grid; justify-items: center; gap: 12px; color: var(--muted); }
+.wa-empty > strong { color: var(--ink); font-size: 15px; }
+.wa-empty p { max-width: 480px; margin: 0; }
+.wa-draft-list { display: grid; gap: 10px; }
+.wa-draft-card { display: flex; align-items: center; gap: 14px; width: 100%; padding: 17px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); text-align: left; color: var(--ink); }
+.wa-draft-card:hover { background: var(--accent-light); }
+.wa-draft-card > span:nth-child(2) { flex: 1; min-width: 0; }
+.wa-draft-card strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.wa-draft-card small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+.wa-draft-icon { flex-shrink: 0; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; background: color-mix(in srgb, var(--green) 9%, var(--surface)); color: var(--green); }
+.wa-review-intro { padding: 14px; border: 1px solid var(--line); background: var(--accent-light); border-radius: 13px; display: flex; gap: 11px; align-items: flex-start; margin-bottom: 22px; }
+.wa-review-intro svg { color: var(--accent); flex-shrink: 0; }
+.wa-review-intro p { color: var(--muted); font-size: 12px; line-height: 1.65; }
+.wa-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; }
+.wa-field-grid .form-field { min-width: 0; }
+.wa-field-grid .form-field > small { display: inline; margin-top: -4px; font-size: 10px; color: var(--muted); }
+.wa-field-grid input, .wa-field-grid select, .wa-field-grid textarea { min-width: 0; max-width: 100%; }
+.wa-files { margin: 24px 0; }
+.wa-files h3 { color: var(--ink); font-size: 14px; display: flex; gap: 7px; align-items: center; margin-bottom: 14px; }
+.wa-file { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; border: 1px solid var(--line); padding: 15px; border-radius: 13px; margin: 10px 0; align-items: center; min-width: 0; }
+.wa-file > div { min-width: 0; }
+.wa-file strong { font-size: 12px; color: var(--ink); display: block; overflow-wrap: anywhere; }
+.wa-file small { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; }
+.wa-file a { color: var(--accent); font-size: 11px; display: inline-block; margin-top: 9px; }
+.wa-file .form-field { font-size: 11px; margin: 0; min-width: 0; }
+.wa-file .form-field select { width: 100%; min-width: 0; min-height: 44px; }
+.wa-ocr-warnings { padding: 14px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 12px; margin-bottom: 20px; }
+.wa-ocr-warnings summary { cursor: pointer; font-weight: 650; color: var(--ink); }
+.wa-ocr-warnings ul { padding-left: 20px; line-height: 1.7; margin-top: 12px; }
+.wa-checklist { background: var(--page); border: 1px solid var(--line); border-radius: 13px; padding: 16px; display: grid; gap: 12px; }
+.wa-checklist > strong { color: var(--ink); font-size: 12px; }
+.wa-checklist > span { display: flex; align-items: flex-start; gap: 9px; font-size: 11px; color: var(--muted); }
+.wa-checklist > span > svg, .wa-checklist > span > span { flex-shrink: 0; margin-top: 1px; }
+.wa-checklist > span.complete { color: var(--green); }
+.wa-checklist small { margin-left: auto; font-size: 10px; padding-left: 8px; flex-shrink: 0; }
+.wa-summary { display: grid; gap: 12px; }
+.wa-summary > div { display: grid; grid-template-columns: 1fr 1.2fr; padding-bottom: 12px; border-bottom: 1px solid var(--line); gap: 15px; font-size: 12px; }
+.wa-summary dt { color: var(--muted); }
+.wa-summary dd { margin: 0; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.wa-price-summary { background: var(--accent-light); border: 1px solid var(--line); border-radius: 14px; display: grid; gap: 7px; padding: 18px; margin: 22px 0; }
+.wa-price-summary span { font-size: 12px; color: var(--muted); }
+.wa-price-summary strong { font-size: 20px; color: var(--accent); }
+.wa-price-summary small { color: var(--muted); font-size: 11px; line-height: 1.7; }
+.wa-review-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.wa-review-actions > .button-primary { margin-left: auto; }
+.wa-cancel { border: 0; background: transparent; color: var(--muted); font-size: 11px; min-height: 44px; padding: 10px; }
+.wa-closed { display: grid; justify-items: center; text-align: center; gap: 13px; padding: 28px 0; color: var(--muted); }
+.wa-closed svg { color: var(--green); }
+.wa-closed strong { color: var(--ink); }
+@media (max-width: 600px) { .wa-drafts { padding: 18px; margin: 18px 0; } .wa-drafts-heading { flex-direction: column; } .wa-drafts h2 { font-size: 20px; } .wa-draft-card { padding: 13px; gap: 10px; } .wa-draft-icon { width: 38px; height: 42px; } .wa-field-grid, .wa-file { grid-template-columns: 1fr; } .wa-field-grid input, .wa-field-grid textarea, .wa-file select { font-size: 16px; } .wa-summary > div { grid-template-columns: 1fr; gap: 4px; } .wa-review-actions { display: grid; grid-template-columns: 1fr; } .wa-review-actions .button { width: 100%; min-height: 46px; margin: 0; } .wa-checklist small { max-width: 60px; } }

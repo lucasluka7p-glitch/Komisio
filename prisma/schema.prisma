@@ -1,0 +1,622 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  RESELLER
+  ADMIN
+}
+
+enum OrderStatus {
+  AWAITING_QUOTE
+  QUOTE_PROPOSED
+  QUOTE_REJECTED
+  AWAITING_PAYMENT
+  PROCESSING
+  ACTION_REQUIRED
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  CREATING
+  WAITING
+  CONFIRMED
+  EXPIRED
+  FAILED
+}
+
+enum LedgerKind {
+  TOPUP
+  ORDER_PAYMENT
+  ADMIN_ADJUSTMENT
+  REFUND
+  WITHDRAWAL_HOLD
+  WITHDRAWAL_RELEASE
+  ORDER_HOLD
+  ORDER_CAPTURE
+  ORDER_RELEASE
+}
+
+enum WalletReservationStatus {
+  RESERVED
+  CAPTURED
+  RELEASED
+}
+
+enum DocumentKind {
+  ATTACHMENT
+  DELIVERABLE
+  PROVIDER_FEEDBACK
+}
+
+model User {
+  id           String    @id @default(cuid())
+  telegramId   String?   @unique
+  login        String?   @unique
+  passwordHash String?
+  mustChangePassword Boolean @default(false)
+  credentialVersion Int @default(0)
+  accessReady Boolean @default(true)
+  defaultDiscountBps Int @default(0)
+  pricingVersion Int @default(0)
+  username     String?
+  firstName    String
+  role         Role      @default(RESELLER)
+  disabled     Boolean   @default(false)
+  balanceCents Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  orders       Order[]
+  payments     Payment[]
+  documents    Document[]
+  ledger       LedgerEntry[]
+  audit        AuditLog[]
+  withdrawals  Withdrawal[]
+  servicePrices ClientServicePrice[]
+  whatsappBindings WhatsAppBinding[]
+  whatsappDrafts WhatsAppDraft[]
+  walletReservations OrderWalletReservation[]
+}
+
+model Service {
+  id              String   @id @default(cuid())
+  slug            String   @unique
+  name            String
+  description     String
+  category        String
+  subcategory     String?
+  priceCents      Int
+  requiresQuote   Boolean @default(false)
+  turnaround      String
+  active          Boolean  @default(true)
+  // Array of {key,label,type,required,options?}; types: text,email,date,textarea,select.
+  fields          Json
+  // Array of {key,label,required,type?}; type: document (default), image or video.
+  requiredDocuments Json
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  orders          Order[]
+  documents       Document[]
+  clientPrices    ClientServicePrice[]
+  whatsappDrafts WhatsAppDraft[]
+}
+
+enum OrderBillingMode {
+  PREPAID
+  DIRECT
+}
+
+model Order {
+  id               String      @id @default(cuid())
+  number           Int         @unique @default(autoincrement())
+  userId           String
+  user             User        @relation(fields: [userId], references: [id])
+  serviceId        String
+  service          Service     @relation(fields: [serviceId], references: [id])
+  serviceName      String
+  priceCents       Int
+  billingMode      OrderBillingMode @default(PREPAID)
+  requiresQuote    Boolean @default(false)
+  quoteVersion     Int @default(0)
+  quoteAcceptedAt  DateTime?
+  customerName     String
+  customerEmail    String?
+  fields           Json
+  // Price and form definitions are snapshotted when the order is submitted.
+  formSnapshot     Json
+  pricingSnapshot  Json?
+  quoteReferenceCents Int?
+  quoteItems       Json @default("[]")
+  deliveryLabel    String @default("SIV24")
+  status           OrderStatus @default(AWAITING_PAYMENT)
+  paidAt           DateTime?
+  idempotencyKey   String
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  documents        Document[]
+  payments         Payment[]
+  events           OrderEvent[]
+  ledger           LedgerEntry[]
+  originalDocument OriginalDocument?
+  walletReservation OrderWalletReservation?
+  providerCancellation ProviderCancellation?
+  supplierDispatches SupplierDispatch[]
+  presidentSivSubmissions PresidentSivSubmission[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model ClientServicePrice {
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceId String
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  mode String
+  priceCents Int?
+  discountBps Int @default(0)
+  minimumCents Int @default(0)
+  updatedAt DateTime @updatedAt
+  @@id([userId, serviceId])
+}
+
+model LoginAttempt {
+  key String @id
+  attempts Int @default(1)
+  windowAt DateTime @default(now())
+}
+
+enum OriginalDocumentStatus {
+  TO_SCHEDULE
+  APPOINTMENT_SET
+  COLLECTED
+  READY_FOR_RETURN
+  RETURNED
+}
+
+// A custody record is created only for new Swiss customs orders.
+model OriginalDocument {
+  orderId       String @id
+  order         Order @relation(fields: [orderId], references: [id])
+  status        OriginalDocumentStatus @default(TO_SCHEDULE)
+  appointmentAt DateTime?
+  location      String?
+  note          String?
+  collectedAt   DateTime?
+  readyAt       DateTime?
+  returnedAt    DateTime?
+  version       Int @default(0)
+  updatedAt     DateTime @updatedAt
+}
+
+model OrderEvent {
+  id        String      @id @default(cuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id])
+  status    OrderStatus
+  note      String?
+  actorId   String
+  createdAt DateTime    @default(now())
+  @@index([orderId, createdAt])
+}
+
+model Document {
+  id        String       @id @default(cuid())
+  ownerId   String
+  owner     User         @relation(fields: [ownerId], references: [id])
+  serviceId String
+  service   Service      @relation(fields: [serviceId], references: [id])
+  orderId   String?
+  order     Order?       @relation(fields: [orderId], references: [id])
+  fieldKey  String
+  detectedKeys String[] @default([])
+  kind      DocumentKind @default(ATTACHMENT)
+  fileName  String
+  mimeType  String
+  bytes     Int
+  storageKey String      @unique
+  publishedAt DateTime?
+  supplierMessages SupplierMessage[]
+  createdAt DateTime     @default(now())
+  @@index([ownerId, orderId])
+}
+
+model Payment {
+  id               String        @id @default(cuid())
+  userId           String
+  user             User          @relation(fields: [userId], references: [id])
+  orderId          String?
+  order            Order?        @relation(fields: [orderId], references: [id])
+  provider         String        @default("PLISIO")
+  providerPaymentId String?      @unique
+  invoiceUrl       String?
+  callbackData     Json?
+  amountCents      Int
+  payCurrency      String
+  payAmount        String?
+  payAddress       String?
+  status           PaymentStatus @default(CREATING)
+  providerStatus   String?
+  idempotencyKey   String
+  expiresAt        DateTime?
+  confirmedAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  ledger           LedgerEntry?
+  @@unique([userId, idempotencyKey])
+  @@index([status, createdAt])
+}
+
+model LedgerEntry {
+  id           String     @id @default(cuid())
+  userId       String
+  user         User       @relation(fields: [userId], references: [id])
+  amountCents  Int
+  reservedDeltaCents Int @default(0)
+  balanceAfter Int
+  kind         LedgerKind
+  reference    String     @unique
+  paymentId    String?    @unique
+  payment      Payment?   @relation(fields: [paymentId], references: [id])
+  orderId      String?
+  order        Order?     @relation(fields: [orderId], references: [id])
+  reason       String
+  actorId      String?
+  createdAt    DateTime   @default(now())
+  @@index([userId, createdAt])
+}
+
+model OrderWalletReservation {
+  orderId String @id
+  order Order @relation(fields: [orderId], references: [id])
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  amountCents Int
+  status WalletReservationStatus @default(RESERVED)
+  reservedAt DateTime @default(now())
+  capturedAt DateTime?
+  releasedAt DateTime?
+  @@index([userId, status])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String
+  actor     User     @relation(fields: [actorId], references: [id])
+  action    String
+  targetId  String
+  details   Json
+  createdAt DateTime @default(now())
+  @@index([targetId, createdAt])
+}
+
+model NotificationOutbox {
+  id            String    @id @default(cuid())
+  chatId        String
+  text          String
+  attempts      Int       @default(0)
+  sentAt        DateTime?
+  lockedAt      DateTime?
+  nextAttemptAt DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  @@index([sentAt, nextAttemptAt])
+}
+
+
+enum WithdrawalStatus {
+  REQUESTED
+  QUOTED
+  APPROVED
+  PROCESSING
+  SENT
+  COMPLETED
+  CANCELLED
+  REJECTED
+  FAILED
+}
+
+model Withdrawal {
+  id             String @id @default(cuid())
+  userId         String
+  user           User @relation(fields: [userId], references: [id])
+  amountCents    Int
+  currency       String @default("usdttrc20")
+  address        String
+  status         WithdrawalStatus @default(REQUESTED)
+  idempotencyKey String
+  quoteVersion   Int @default(0)
+  feeCents       Int?
+  exchangeRate   String?
+  netAmount      String?
+  quoteSource    String?
+  quoteExpiresAt DateTime?
+  acceptedAt     DateTime?
+  txHash         String? @unique
+  provider       String?
+  providerTransferId String? @unique
+  providerAttemptedAt DateTime?
+  providerReceipt Json?
+  note           String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+
+model WhatsAppBot {
+  id String @id @default(cuid())
+  name String
+  enabled Boolean @default(false)
+  archived Boolean @default(false)
+  resetVersion Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  bindings WhatsAppBinding[]
+  supplierSettings WorkflowSettings[]
+  supplierDispatches SupplierDispatch[]
+}
+
+model WorkflowSettings {
+  id String @id @default("platform")
+  directProcessing Boolean @default(false)
+  whatsappAutoSubmit Boolean @default(false)
+  processingDestination ProcessingDestination @default(WHATSAPP_GROUP)
+  supplierEnabled Boolean @default(false)
+  supplierBotId String?
+  supplierBot WhatsAppBot? @relation(fields:[supplierBotId],references:[id])
+  supplierGroupId String?
+  supplierGroupName String?
+  supplierVersion Int @default(0)
+  version Int @default(0)
+  sendingAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum ProcessingDestination {
+  WHATSAPP_GROUP
+  PRESIDENTSIV
+}
+
+model PresidentSivConnection {
+  id String @id @default("platform")
+  accountingCustomerId String?
+  accountingCustomerName String?
+  billingCustomers Json @default("[]")
+  billingEnabled Boolean @default(false)
+  billingCheckedAt DateTime?
+  tokenEncrypted String
+  cookiesEncrypted String?
+  windowId String
+  enabled Boolean @default(false)
+  status String @default("DISCONNECTED")
+  lastError String?
+  version Int @default(0)
+  configVersion Int @default(1)
+  sendingAt DateTime?
+  checkedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PresidentSivSubmission {
+  id String @id @default(cuid())
+  reference String @unique
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  configVersion Int
+  version Int @default(0)
+  status String @default("PENDING")
+  demarcheType String?
+  clientName String
+  payload Json
+  sourceFields Json @default("{}")
+  overrides Json @default("{}")
+  documentIds Json @default("[]")
+  missing Json @default("[]")
+  issues Json @default("[]")
+  reviewRequired Boolean @default(false)
+  error String?
+  attempts Int @default(0)
+  lockedAt DateTime?
+  responseHttpStatus Int?
+  responseCode String?
+  externalReference String?
+  externalStatus String?
+  externalError String?
+  lastSyncedAt DateTime?
+  nextSyncAt DateTime?
+  syncError String?
+  importedReceipts Json @default("{}")
+  feedbackState Json @default("{}")
+  supplierAmountCents Int?
+  submittedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([orderId,configVersion])
+  @@unique([configVersion,externalReference])
+  @@index([status,createdAt])
+  @@index([nextSyncAt])
+}
+
+model SupplierDispatch {
+  id String @id @default(cuid())
+  reference String @unique
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  botId String
+  bot WhatsAppBot @relation(fields:[botId],references:[id])
+  groupId String
+  groupName String
+  configVersion Int
+  kind String @default("INITIAL")
+  createdAt DateTime @default(now())
+  messages SupplierMessage[]
+  @@index([orderId,createdAt])
+}
+
+model SupplierMessage {
+  id String @id @default(cuid())
+  dispatchId String
+  dispatch SupplierDispatch @relation(fields:[dispatchId],references:[id])
+  position Int
+  reference String @unique
+  text String
+  documentId String?
+  document Document? @relation(fields:[documentId],references:[id],onDelete:Restrict)
+  status String @default("PENDING")
+  attempts Int @default(0)
+  nextAttemptAt DateTime?
+  lockedAt DateTime?
+  error String?
+  providerMessageId String?
+  createdAt DateTime @default(now())
+  sentAt DateTime?
+  @@unique([dispatchId,position])
+  @@index([status,createdAt])
+}
+
+model WhatsAppBinding {
+  id String @id @default(cuid())
+  botId String @default("primary")
+  bot WhatsAppBot @relation(fields: [botId], references: [id])
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  phone String
+  conversation String
+  groupId String?
+  active Boolean @default(true)
+  lastInboundAt DateTime?
+  processingAt DateTime?
+  sendingAt DateTime?
+  createdAt DateTime @default(now())
+  drafts WhatsAppDraft[]
+  inbound WhatsAppInbound[]
+  outbox WhatsAppOutbox[]
+  @@unique([botId, phone, conversation])
+  @@index([botId, active])
+}
+
+model WhatsAppInbound {
+  id String @id
+  bindingId String
+  binding WhatsAppBinding @relation(fields: [bindingId], references: [id])
+  payload Json
+  messageAt DateTime
+  status String @default("PENDING")
+  attempts Int @default(0)
+  lockedAt DateTime?
+  error String?
+  createdAt DateTime @default(now())
+  @@index([status, createdAt])
+}
+
+model WhatsAppDraft {
+  id String @id @default(cuid())
+  number Int @unique @default(dbgenerated("nextval('\"Order_number_seq\"'::regclass)"))
+  bindingId String
+  binding WhatsAppBinding @relation(fields: [bindingId], references: [id])
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  serviceId String
+  service Service @relation(fields: [serviceId], references: [id])
+  sourceMessageId String @unique
+  submitKey String @unique @default(uuid())
+  status String @default("OPEN")
+  customerName String @default("")
+  fields Json @default("{}")
+  ocrState Json @default("{}")
+  version Int @default(0)
+  reviewedVersion Int?
+  reviewSnapshot Json?
+  autoCheckVersion Int @default(-1)
+  replacesOrderId String? @unique
+  pendingDocumentKey String?
+  pendingFieldKey String?
+  orderId String?
+  files WhatsAppFile[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([userId, status])
+}
+
+model WhatsAppFile {
+  id String @id @default(cuid())
+  draftId String
+  draft WhatsAppDraft @relation(fields: [draftId], references: [id])
+  sourceMessageId String @unique
+  storageKey String @unique
+  fileName String
+  mimeType String
+  bytes Int
+  sha256 String?
+  fieldKey String?
+  detectedKeys String[] @default([])
+  extraction Json @default("{}")
+  documentId String?
+  ocrStatus String @default("PENDING")
+  warnings Json @default("[]")
+  createdAt DateTime @default(now())
+  @@unique([draftId, sha256])
+}
+
+model WhatsAppOutbox {
+  id String @id @default(cuid())
+  bindingId String
+  binding WhatsAppBinding @relation(fields: [bindingId], references: [id])
+  reference String @unique
+  text String
+  status String @default("PENDING")
+  error String?
+  attempts Int @default(0)
+  nextAttemptAt DateTime?
+  providerMessageId String?
+  documentId String?
+  feedbackSubmissionId String?
+  feedbackKey String?
+  quoteOrderId String?
+  quoteVersion Int?
+  sendBefore DateTime
+  createdAt DateTime @default(now())
+  sentAt DateTime?
+  @@index([status, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([bindingId, status, createdAt])
+  @@index([quoteOrderId, status, sentAt])
+}
+
+model ProviderCancellation {
+  id String @id @default(cuid())
+  orderId String @unique
+  order Order @relation(fields:[orderId],references:[id])
+  requestedBy String
+  status String @default("PENDING")
+  attempts Int @default(0)
+  lockedAt DateTime?
+  error String?
+  nextCheckAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([status,nextCheckAt])
+}
+
+/// Low-cardinality diagnostics. No messages, documents or provider payloads.
+model OperationsSignal {
+  id        String   @id @default(cuid())
+  kind      String
+  subject   String?
+  status    Int?
+  elapsedMs Int?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}

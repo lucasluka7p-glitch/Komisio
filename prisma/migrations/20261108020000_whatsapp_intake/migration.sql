@@ -1,0 +1,15 @@
+CREATE TABLE "WhatsAppBinding" ("id" TEXT PRIMARY KEY,"userId" TEXT NOT NULL REFERENCES "User"("id"),"phone" TEXT NOT NULL,"conversation" TEXT NOT NULL,"groupId" TEXT,"active" BOOLEAN NOT NULL DEFAULT true,"lastInboundAt" TIMESTAMP(3),"processingAt" TIMESTAMP(3),"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "WhatsAppBinding_phone_conversation_key" ON "WhatsAppBinding"("phone","conversation");
+CREATE TABLE "WhatsAppInbound" ("id" TEXT PRIMARY KEY,"bindingId" TEXT NOT NULL REFERENCES "WhatsAppBinding"("id"),"payload" JSONB NOT NULL,"messageAt" TIMESTAMP(3) NOT NULL,"status" TEXT NOT NULL DEFAULT 'PENDING',"attempts" INTEGER NOT NULL DEFAULT 0,"lockedAt" TIMESTAMP(3),"error" TEXT,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX "WhatsAppInbound_status_createdAt_idx" ON "WhatsAppInbound"("status","createdAt");
+CREATE TABLE "WhatsAppDraft" ("id" TEXT PRIMARY KEY,"bindingId" TEXT NOT NULL REFERENCES "WhatsAppBinding"("id"),"userId" TEXT NOT NULL REFERENCES "User"("id"),"serviceId" TEXT NOT NULL REFERENCES "Service"("id"),"sourceMessageId" TEXT NOT NULL UNIQUE,"submitKey" TEXT NOT NULL UNIQUE,"status" TEXT NOT NULL DEFAULT 'OPEN',"customerName" TEXT NOT NULL DEFAULT '',"fields" JSONB NOT NULL DEFAULT '{}',"version" INTEGER NOT NULL DEFAULT 0,"reviewedVersion" INTEGER,"reviewSnapshot" JSONB,"pendingDocumentKey" TEXT,"pendingFieldKey" TEXT,"orderId" TEXT,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMP(3) NOT NULL);
+CREATE INDEX "WhatsAppDraft_userId_status_idx" ON "WhatsAppDraft"("userId","status");
+CREATE UNIQUE INDEX "WhatsAppDraft_one_active_conversation" ON "WhatsAppDraft"("bindingId") WHERE "status" IN ('OPEN','SUBMITTING');
+CREATE TABLE "WhatsAppFile" ("id" TEXT PRIMARY KEY,"draftId" TEXT NOT NULL REFERENCES "WhatsAppDraft"("id"),"sourceMessageId" TEXT NOT NULL UNIQUE,"storageKey" TEXT NOT NULL UNIQUE,"fileName" TEXT NOT NULL,"mimeType" TEXT NOT NULL,"bytes" INTEGER NOT NULL,"fieldKey" TEXT,"documentId" TEXT,"ocrStatus" TEXT NOT NULL DEFAULT 'PENDING',"warnings" JSONB NOT NULL DEFAULT '[]',"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE "WhatsAppOutbox" ("id" TEXT PRIMARY KEY,"bindingId" TEXT NOT NULL REFERENCES "WhatsAppBinding"("id"),"reference" TEXT NOT NULL UNIQUE,"text" TEXT NOT NULL,"status" TEXT NOT NULL DEFAULT 'PENDING',"error" TEXT,"attempts" INTEGER NOT NULL DEFAULT 0,"providerMessageId" TEXT,"documentId" TEXT,"sendBefore" TIMESTAMP(3) NOT NULL,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"sentAt" TIMESTAMP(3));
+CREATE INDEX "WhatsAppOutbox_status_createdAt_idx" ON "WhatsAppOutbox"("status","createdAt");
+ALTER TABLE "WhatsAppBinding" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "WhatsAppInbound" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "WhatsAppDraft" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "WhatsAppFile" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "WhatsAppOutbox" ENABLE ROW LEVEL SECURITY;

@@ -1,0 +1,265 @@
+import {automaticResultDestination} from '../whatsapp-result-route';
+import {resultRouteSelect,resultRouteWhere} from './whatsapp-result-route';
+import {prepareWhatsAppProvider,providerCustomerName,providerCanonicalKey} from './whatsapp-provider';
+import {preparePresidentSiv} from '../presidentsiv';
+import { resolvePrice } from "../pricing";
+import { documentMatches } from "../document-matching";
+import { z } from "zod";
+import { isVehicleTransferService, usesStructuredCustomer, serviceCustomerName } from "../catalog";
+import { Prisma } from "@prisma/client";
+import { serializable } from "./db";
+import { HttpError } from "./http";
+import {
+  fieldDefinition,
+  documentDefinition,
+  idempotency,
+  validIsoDate,
+} from "./validation";
+import { queueAdmins } from "./telegram";
+import { reserveOrderWallet } from "./order-wallet";
+import { directProcessingEnabled } from './workflow';
+import { queueProcessingDossier } from './processing-destination';
+
+export const orderBaseInput = z.object({
+  resultBindingId:z.string().min(1).max(100).nullable().optional(),
+  expectedBillingMode:z.enum(['PREPAID','DIRECT']).optional(),
+  serviceId: z.string().min(1).max(100),
+  expectedPriceCents: z.number().int().min(0).max(10_000_000).optional(),
+  expectedRequiresQuote: z.boolean().optional(),
+  expectedPricingVersion: z.number().int().min(0).optional(),
+  expectedServiceUpdatedAt: z.string().datetime().optional(),
+  customerName: z.string().trim().min(2).max(150).optional(),
+  customerEmail: z
+    .union([z.string().email().max(254), z.literal("")])
+    .optional(),
+  fields: z.record(z.string().max(5000)),
+  documentIds: z.array(z.string().min(1).max(100)).max(30),
+  paymentMethod: z.enum(["WALLET", "CRYPTO"]).default("CRYPTO"),
+  idempotencyKey: idempotency,
+});
+export const orderInput = orderBaseInput.transform((input, ctx) => {
+  if (usesStructuredCustomer(input.serviceId) && !isVehicleTransferService(input.serviceId)) {
+    const schema = input.serviceId === "acces-donnees-personnelles"
+      ? z.object({ lastName: z.string().trim().min(1).max(70), firstName: z.string().trim().min(1).max(70), birthDate: z.string().refine(value => validIsoDate(value) && value <= new Date().toISOString().slice(0, 10), "Date de naissance invalide") })
+      : input.serviceId === "situation-vehicule" ? z.object({ registration: z.string().trim().min(1).max(30) })
+      : ["controle-convoyage", "douane-suisse"].includes(input.serviceId) ? z.object({ mileage: z.string().regex(/^\d{1,8}$/, "Kilométrage entier requis") })
+      : ["ww", "ww-modification"].includes(input.serviceId) ? z.object({ holderAddress: z.string().trim().min(3).max(1000) })
+      : z.object({});
+    const result = schema.safeParse(input.fields);
+    if (!result.success) {
+      for (const issue of result.error.issues) ctx.addIssue({ ...issue, path: ["fields", ...issue.path] });
+      return z.NEVER;
+    }
+    return { ...input, customerName: serviceCustomerName(input.serviceId, input.fields), customerEmail: undefined };
+  }
+  if (!isVehicleTransferService(input.serviceId)) {
+    const name = z.string().trim().min(2).max(150).safeParse(input.customerName);
+    if (!name.success) {
+      for (const issue of name.error.issues) ctx.addIssue({ ...issue, path: ["customerName", ...issue.path] });
+      return z.NEVER;
+    }
+    return { ...input, customerName: name.data };
+  }
+  const parsed = z.object({
+    buyerLastName: z.string().trim().min(1).max(70),
+    buyerFirstName: z.string().trim().min(1).max(70),
+    buyerBirthPlace: z.string().trim().min(1).max(200),
+    buyerBirthDate: z.string().refine(value => validIsoDate(value) && value <= new Date().toISOString().slice(0, 10), "Date de naissance invalide"),
+  }).safeParse(input.fields);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) ctx.addIssue({ ...issue, path: ["fields", ...issue.path] });
+    return z.NEVER;
+  }
+  const buyer = parsed.data;
+  // Keep the searchable order label without asking for the same identity twice.
+  return { ...input, customerName: `${buyer.buyerLastName} ${buyer.buyerFirstName}`, customerEmail: undefined };
+});
+
+export const documentSelection = {
+  id: true,
+  fileName: true,
+  mimeType: true,
+  bytes: true,
+  fieldKey: true,
+  kind: true,
+  createdAt: true,
+  publishedAt: true,
+} satisfies Prisma.DocumentSelect;
+export const orderInclude = {
+  service: true,
+  originalDocument: true,
+  walletReservation: true,
+  documents: { select: documentSelection },
+  events: { orderBy: { createdAt: "asc" as const } },
+} satisfies Prisma.OrderInclude;
+export const customerOrderInclude={...orderInclude,documents:{select:documentSelection,where:{OR:[{kind:'ATTACHMENT' as const},{kind:'PROVIDER_FEEDBACK' as const,publishedAt:{not:null}},{kind:'DELIVERABLE' as const,publishedAt:{not:null},order:{status:'COMPLETED' as const}}]}}} satisfies Prisma.OrderInclude;
+
+export async function payOrderWithWallet(
+  tx: Prisma.TransactionClient,
+  order: {
+    id: string;
+    userId: string;
+    priceCents: number;
+    number: number;
+    serviceName: string;
+    status: string;
+    paidAt: Date | null;
+    requiresQuote?: boolean;
+    quoteAcceptedAt?: Date | null;
+  },
+) {
+  await reserveOrderWallet(tx, order.id);
+}
+
+export async function createOrder(
+  userId: string,
+  input: z.infer<typeof orderInput>,
+  channel?: { whatsappBindingId: string; draftId?: string;automatic?:boolean },
+  siteAnswers?:Record<string,string>,
+) {
+  return serializable(async (tx) => {
+    const previous = await tx.order.findUnique({
+      where: {
+        userId_idempotencyKey: { userId, idempotencyKey: input.idempotencyKey },
+      },
+      include: orderInclude,
+    });
+    if (previous) return previous;
+    const service = await tx.service.findFirst({
+      where: { id: input.serviceId, active: true },
+    });
+    if (!service) throw new HttpError(404, "Service indisponible");
+    const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+    const whatsappBinding = channel ? await tx.whatsAppBinding.findFirst({ where: { id: channel.whatsappBindingId, userId, active: true } }) : null;
+    if (channel && (!whatsappBinding || user.pricingVersion < 1)) throw new HttpError(403, "Accès WhatsApp indisponible.");
+    const draft=channel?.draftId?await tx.whatsAppDraft.findFirst({where:{id:channel.draftId,bindingId:channel.whatsappBindingId,userId,serviceId:service.id,submitKey:input.idempotencyKey,status:'SUBMITTING'}}):null;
+    if(channel?.automatic){const workflow=await tx.workflowSettings.findUnique({where:{id:'platform'}});if(!workflow?.directProcessing||!workflow.whatsappAutoSubmit)throw new HttpError(409,'Le dépôt automatique est désactivé.');}
+    if(channel?.draftId&&!draft)throw new HttpError(409,'Le dossier WhatsApp ne peut plus être déposé.');
+    if(draft?.replacesOrderId){const previous=await tx.order.findUnique({where:{id:draft.replacesOrderId},select:{status:true}});if(previous?.status!=='CANCELLED')throw new HttpError(409,'Le retrait de l’ancien dossier doit être confirmé avant son remplacement.');}
+    if(draft&&await tx.whatsAppInbound.count({where:{bindingId:draft.bindingId,status:{in:['PENDING','PROCESSING']},id:{not:draft.sourceMessageId},...(channel?.automatic?{}:{OR:['image','document','video'].map(type=>({payload:{path:['type'],equals:type}}))})}}))throw new HttpError(409,'Lecture des documents en cours. Le dossier est conservé.');
+    const webRoute=!channel&&input.resultBindingId!==null
+      ? input.resultBindingId
+        ? await tx.whatsAppBinding.findFirst({where:{...resultRouteWhere(userId),id:input.resultBindingId},select:resultRouteSelect})
+        : automaticResultDestination(await tx.whatsAppBinding.findMany({where:resultRouteWhere(userId),select:resultRouteSelect,orderBy:[{createdAt:'asc'},{id:'asc'}]}))
+      : null;
+    if(!channel&&input.resultBindingId&&!webRoute)throw new HttpError(409,'La conversation WhatsApp sélectionnée n’est plus disponible.');
+    const resultRoute=whatsappBinding??webRoute;
+    let siteProvider=null;
+    if(!channel&&siteAnswers){
+      const settings=await tx.workflowSettings.findUnique({where:{id:'platform'}});
+      if(settings?.processingDestination!=='PRESIDENTSIV')throw new HttpError(409,'Le formulaire a changé. Actualisez la page.');
+      siteProvider=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.name,customerName:'',fields:{}},siteAnswers);
+      if(siteProvider.unsupportedReason||!siteProvider.demarcheType||siteProvider.issues.length||siteProvider.missing.length)
+        throw new HttpError(400,siteProvider.unsupportedReason||siteProvider.issues[0]||'Des informations du dossier restent à compléter.');
+      const visible=new Set(siteProvider.fields.map(field=>field.key));
+      if(Object.keys(siteAnswers).some(key=>!visible.has(key)))throw new HttpError(400,'Une réponse ne correspond plus à la démarche.');
+      const allowed=new Set(z.array(fieldDefinition).parse(service.fields).map(field=>field.key));
+      const values:Record<string,string>={};
+      for(const field of siteProvider.fields){
+        const key=providerCanonicalKey(field.key)||field.key;
+        if(allowed.has(key)&&field.value&&!values[key])values[key]=field.value;
+      }
+      const address=['adresseLigne1','adresseCodePostal','adresseVille','adresseCommune'].map(k=>siteAnswers[k]).filter(Boolean).join(' ');
+      if(address)for(const key of ['deliveryAddress','holderAddress'])if(allowed.has(key))values[key]=address;
+      input={...input,fields:values,customerName:providerCustomerName(siteProvider,1).replace(/^Dossier 1$/,'Dossier en ligne'),customerEmail:undefined};
+    }
+    const provider=draft?await prepareWhatsAppProvider(tx,draft):siteProvider;
+    if(provider&&(provider.missing.length||provider.issues.length))throw new HttpError(409,'Complétez les informations fournisseur dans WhatsApp avant de valider.');
+    if (user.disabled || !user.accessReady || (user.mustChangePassword && !whatsappBinding)) throw new HttpError(403, "Accès client indisponible.");
+    const rule = await tx.clientServicePrice.findUnique({ where: { userId_serviceId: { userId, serviceId: service.id } } });
+    const tariff = resolvePrice(service, user, rule as import("../pricing").PriceRule | null);
+    const direct=await directProcessingEnabled(tx);
+    if(input.expectedBillingMode&&input.expectedBillingMode!==(direct?'DIRECT':'PREPAID'))throw new HttpError(409,'Le mode de traitement a changé. Actualisez le dossier et vérifiez à nouveau les conditions. Aucun montant débité.');
+    if (!direct&&((input.expectedPriceCents !== undefined && input.expectedPriceCents !== tariff.priceCents)
+      || (input.expectedRequiresQuote !== undefined && input.expectedRequiresQuote !== tariff.requiresQuote)
+      || (input.expectedPricingVersion !== undefined && input.expectedPricingVersion !== user.pricingVersion)
+      || (input.expectedServiceUpdatedAt !== undefined && input.expectedServiceUpdatedAt !== service.updatedAt.toISOString())))
+      throw new HttpError(409, "Le tarif ou les conditions de cette prestation ont changé. Fermez ce formulaire et actualisez le catalogue avant de valider. Aucun débit effectué.");
+    const fields = z.array(fieldDefinition).parse(service.fields);
+    const definitions = z
+      .array(documentDefinition)
+      .parse(service.requiredDocuments);
+    for (const field of fields) {
+      const value = input.fields[field.key]?.trim() ?? "";
+      if (!provider && field.required && !value)
+        throw new HttpError(400, `Champ requis : ${field.label}`);
+      if (!value || provider) continue;
+      if (
+        field.type === "email" &&
+        !z.string().email().safeParse(value).success
+      )
+        throw new HttpError(400, `Adresse e-mail invalide : ${field.label}`);
+      if (field.type === "number" && !Number.isFinite(Number(value)))
+        throw new HttpError(400, `Nombre invalide : ${field.label}`);
+      if (field.type === "date" && !validIsoDate(value))
+        throw new HttpError(400, `Date invalide : ${field.label}`);
+      if (field.type === "select" && !field.options?.includes(value))
+        throw new HttpError(400, `Option invalide : ${field.label}`);
+    }
+    if (
+      Object.keys(input.fields).some(
+        (key) => !fields.some((field) => field.key === key),
+      )
+    )
+      throw new HttpError(400, "Champ de formulaire inconnu");
+    if (new Set(input.documentIds).size !== input.documentIds.length)
+      throw new HttpError(400, "Document dupliqué");
+    const documents = await tx.document.findMany({
+      where: {
+        id: { in: input.documentIds },
+        ownerId: userId,
+        serviceId: service.id,
+        orderId: null,
+        kind: "ATTACHMENT",
+      },
+    });
+    if (documents.length !== input.documentIds.length)
+      throw new HttpError(403, "Une pièce jointe est indisponible.");
+    for (const definition of definitions) {
+      if (
+        definition.required &&
+        !documents.some((doc) => documentMatches(definition, doc))
+      )
+        throw new HttpError(400, `Pièce requise : ${definition.label}`);
+    }
+    const order = await tx.order.create({
+      data: {
+        userId,
+        ...(draft ? {number:draft.number} : {}),
+        serviceId: service.id,
+        serviceName: service.name,
+        priceCents: direct?0:tariff.priceCents,
+        billingMode:direct?'DIRECT':'PREPAID',
+        pricingSnapshot: tariff.pricing,
+        requiresQuote: direct?false:tariff.requiresQuote,
+        status:direct?'PROCESSING':tariff.requiresQuote ? "AWAITING_QUOTE" : "AWAITING_PAYMENT",
+        customerName: input.customerName,
+        customerEmail: input.customerEmail || null,
+        fields: input.fields,
+        formSnapshot: {
+          resultBindingId:resultRoute?.id??null,
+          ...(siteProvider?{siteAnswers}:{}),
+          fields: service.fields,
+          requiredDocuments: service.requiredDocuments,
+        },
+        idempotencyKey: input.idempotencyKey,
+        ...(service.id === "douane-suisse" ? { originalDocument: { create: {} } } : {}),
+        documents: { connect: documents.map((doc) => ({ id: doc.id })) },
+        events: {
+          create: {
+            status:direct?'PROCESSING':tariff.requiresQuote ? "AWAITING_QUOTE" : "AWAITING_PAYMENT",
+            actorId: userId,
+            note:direct?'Dossier déposé en traitement direct, sans devis ni paiement demandé.':tariff.requiresQuote ? "Dossier déposé pour devis. Aucun paiement demandé." : "Dossier créé.",
+          },
+        },
+      },
+    });
+    if(direct){await queueAdmins(tx,`📋 Nouveau dossier #${order.number} (${service.name}) en traitement direct.`);await queueProcessingDossier(tx,order.id);}
+    else if (tariff.requiresQuote) await queueAdmins(tx, `📋 Nouveau dossier #${order.number} (${service.name}) à étudier pour devis.`);
+    else if (input.paymentMethod === "WALLET") await reserveOrderWallet(tx, order.id, true);
+    return tx.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: orderInclude,
+    });
+  });
+}

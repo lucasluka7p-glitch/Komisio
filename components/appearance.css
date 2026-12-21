@@ -1,0 +1,150 @@
+/* The same layout and semantic state colors serve both appearances. */
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-width: 44px; min-height: 44px; flex-shrink: 0; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: #f3f7fd;
+  color: #284e80; font-size: 12px; font-weight: 650;
+}
+.theme-toggle:hover { background: #e8f1ff; }
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #070f1d; --surface: #111e32; --ink: #e8f0ff;
+  --muted: #a5b6cf; --text-muted: #a5b6cf; --line: #293b55;
+  --accent: #79b5ff; --accent-dark: #a5ceff; --accent-light: #152e52;
+  --green: #58e9a6; --shadow: 0 4px 24px #00000018;
+}
+html[data-theme="dark"] body { background: var(--page); color: var(--ink); }
+html[data-theme="dark"] ::selection { background: #2867bb; color: #fff; }
+html[data-theme="dark"] .admin-panel { --admin-muted: #a5b6cf; --admin-border: #293b55; --admin-ink: #e8f0ff; }
+html[data-theme="dark"] .theme-toggle { background: #172a44; border-color: #334c6d; color: #c2dcff; }
+html[data-theme="dark"] .theme-toggle:hover { background: #203a5e; }
+html[data-theme="dark"] :is(.topbar, .mobile-bottom-nav) { background: #0c1729f2; border-color: #293b55; }
+html[data-theme="dark"] .app-shell .sidebar { background: #081323; border-color: #26374e; }
+html[data-theme="dark"] .mobile-brand > .komisio-brand { color: #f5f8ff; }
+html[data-theme="dark"] .mobile-brand .komisio-mark { background: #fff; border-radius: 8px; padding: 1px; margin-right: 3px; }
+html[data-theme="dark"] .mobile-brand > small { color: #adc1dd; }
+html[data-theme="dark"] :is(.breadcrumb, .breadcrumb strong, .profile-button, .profile-button > svg, .profile-button div > span, .icon-button) { color: #b8cbe6; }
+html[data-theme="dark"] .icon-button:hover { background: #1c304e; }
+html[data-theme="dark"] .bell-button i { border-color: #0c1729; background: #83baff; }
+html[data-theme="dark"] .avatar { background: #19385f; color: #dcecff; border-color: #213d60; box-shadow: 0 0 0 1px #43618b; }
+html[data-theme="dark"] .secure-tag { background: #0d3028; color: #69edb2; border-color: #1d5744; }
+html[data-theme="dark"] :is(.panel, .service-card, .activity-strip, .stat-card, .admin-section, .admin-quick, .withdrawal-row, .notifications-popover, .modal) {
+  background: var(--surface); border-color: var(--line); color: var(--ink); box-shadow: var(--shadow);
+}
+html[data-theme="dark"] .service-card:hover { border-color: #487fbe; box-shadow: 0 8px 24px #00000022; }
+html[data-theme="dark"] :is(.page-heading h1, .section-heading h2, .service-card h4, .activity-item strong, .service-bottom strong, .detail-grid strong, .modal-heading h2, .account-profile h3, .support-hero h3, .wallet-info h3, .empty-state h3, .demo-invoice h3, .payment-success h3, .admin-empty strong) { color: #e8f0ff; }
+html[data-theme="dark"] :is(.page-heading p, .section-heading p, .service-card > p, .service-delay, .service-category, .service-bottom > div > span, .service-bottom strong > small, .activity-item > div > span, .catalog-group-heading > span, .catalog-trust, .page-footer, .heading-date, .wallet-info p, .wallet-info small, .modal-heading p, .detail-grid small, .detail-grid span, .detail-status > span:last-child, .support-hero p, .account-profile p, .demo-invoice p, .payment-success p, .crypto-invoice > p, .form-field small, .document-list > .muted, .upload-zone p) { color: #a5b6cf; }
+html[data-theme="dark"] :is(.eyebrow, .admin-panel .admin-eyebrow, .notifications-popover h3 > span) { color: #82baff; }
+html[data-theme="dark"] .catalog-family-heading { background: linear-gradient(110deg, #122945, #111e32); border-color: #2c4668; border-left-color: #6aafff; }
+html[data-theme="dark"] :is(.catalog-family-heading h2, .catalog-group-heading h3) { color: #d9eaff; }
+html[data-theme="dark"] .count-pill { background: #1a3b67; color: #b3d4ff; }
+html[data-theme="dark"] :is(.category-tabs > button, .subcategory-tabs > button, .sort-control, .sort-control select) { color: #adc2df; }
+html[data-theme="dark"] :is(.category-tabs > button:hover, .subcategory-tabs > button:hover) { background: #172d4b; }
+html[data-theme="dark"] :is(.category-tabs > button.selected, .subcategory-tabs > button.selected) { background: #193960; color: #c2deff; border-color: #35689d; }
+html[data-theme="dark"] .category-tabs > button span { background: #274f80; color: #e2efff; }
+html[data-theme="dark"] :is(.service-icon, .service-icon-formalites, .service-icon-assistance, .activity-icon.lavender, .admin-panel .admin-quick-icon) { background: #152f51; border-color: #244b77; color: #80b8ff; }
+html[data-theme="dark"] :is(.service-icon-automobile, .activity-icon.mint, .admin-panel .admin-quick-icon.olive) { background: #10372d; border-color: #1e5342; color: #66e6ae; }
+html[data-theme="dark"] .activity-icon.peach { background: #3d2e15; color: #ffd085; }
+html[data-theme="dark"] .popular-badge { background: #10372d; color: #7aefb9; border-color: #245a46; }
+html[data-theme="dark"] .service-bottom { border-color: #273951; }
+html[data-theme="dark"] .service-order { background: #166be8; border-color: #267df5; color: #fff; }
+html[data-theme="dark"] .service-order:hover { background: #277cf3; }
+html[data-theme="dark"] .button-primary { background: #166be8; color: #fff; border-color: #267df5; }
+html[data-theme="dark"] .button-primary:hover { background: #277cf3; }
+html[data-theme="dark"] .button-secondary { background: #172941; border-color: #354f70; color: #d8e8ff; }
+html[data-theme="dark"] .button-secondary:hover { background: #223c5d; border-color: #527cb1; }
+/* Keep the branded balance panels and their green actions independent of mode. */
+html[data-theme="dark"] :is(.wallet-card .button, .balance-panel .button) { background: #35ec8c; color: #062c25; border-color: #35ec8c; }
+html[data-theme="dark"] :is(.wallet-card .button:hover, .balance-panel .button:hover) { background: #69f5ab; }
+html[data-theme="dark"] .modal-overlay { background: #020813b8; }
+html[data-theme="dark"] :is(.modal-heading, .modal-footer) { background: #111e32; border-color: #293b55; }
+html[data-theme="dark"] .modal-heading > .icon-button { background: #1e3351; color: #cbddf6; }
+html[data-theme="dark"] :is(.form-field, .consent, .attached-filename, .admin-order-form .form-field, .admin-service-form .form-field) { color: #c1d2eb; }
+html[data-theme="dark"] :is(.form-field input, .form-field select, .form-field textarea, .input, .search-box, .admin-panel .admin-search) { background: #0b1729; border-color: #334b6b; color: #e4efff; }
+html[data-theme="dark"] :is(.search-box input, .admin-panel .admin-search input) { color: #e4efff; }
+html[data-theme="dark"] input::placeholder, html[data-theme="dark"] textarea::placeholder { color: #8fa4c0; }
+html[data-theme="dark"] .form-field > span { color: #88beff; }
+html[data-theme="dark"] :is(.wizard-steps > div, .upload-zone > svg) { color: #99b0ce; }
+html[data-theme="dark"] .wizard-steps > div.current { color: #9ac8ff; }
+html[data-theme="dark"] .wizard-steps > div:not(.current) > b { background: #21324b; color: #adc2df; }
+html[data-theme="dark"] :is(.upload-zone, .notice, .order-summary, .payment-status, .crypto-address, .admin-detail-fields, .admin-loading) { background: #152941; border-color: #2d496b; color: #c0d7f5; }
+html[data-theme="dark"] .upload-zone:hover { background: #1b3454; border-color: #67a7f6; }
+html[data-theme="dark"] :is(.order-summary span, .order-summary p, .notice p, .payment-option strong, .payment-option p, .notifications-popover p, .notifications-popover small) { color: #b8cce6; }
+html[data-theme="dark"] .payment-option { border-color: #334b6b; color: #b8cce6; }
+html[data-theme="dark"] :is(.payment-option.checked, .quick-amounts > button.selected) { background: #173657; border-color: #5f9dec; color: #c6e1ff; }
+html[data-theme="dark"] .quick-amounts > button { color: #c0d3ed; border-color: #334b6b; }
+html[data-theme="dark"] .crypto-invoice > svg { background: #fff; color-scheme: light; }
+html[data-theme="dark"] :is(.order-quote-panel, .original-panel, .withdrawal-notice, .withdrawal-summary, .withdrawal-help) { background: #142a45; border-color: #2d4b70; color: #b9d2f3; }
+html[data-theme="dark"] :is(.order-quote-panel h3, .original-panel h3, .order-quote-price strong, .withdrawal-summary strong) { color: #bddaff; }
+html[data-theme="dark"] :is(.order-quote-panel p, .original-panel p, .original-panel small, .withdrawal-notice p, .withdrawal-help, .withdrawal-quote small) { color: #afc4e1; }
+html[data-theme="dark"] :is(.order-quote-price, .original-appointment, .document-list > button, .admin-document) { background: #0e1d31; border-color: #304969; color: #c9dcf7; }
+html[data-theme="dark"] :is(.order-quote-heading > svg, .original-heading > svg) { color: #80b8ff; }
+html[data-theme="dark"] .original-steps li { color: #aabed9; }
+html[data-theme="dark"] .original-steps li > span { background: #253a56; color: #c1d6f3; }
+html[data-theme="dark"] .original-steps li.reached > span { background: #244d7d; color: #dcecff; }
+html[data-theme="dark"] .original-steps li[aria-current=step] strong { color: #bad9ff; }
+html[data-theme="dark"] .withdrawal-row:hover { background: #19304d; border-color: #5e88bc; }
+html[data-theme="dark"] :is(.withdrawal-row small, .withdrawal-row > span:nth-child(2) > span, .withdrawal-empty) { color: #a7bbd7; }
+html[data-theme="dark"] .withdrawal-icon { background: #1e3554; }
+html[data-theme="dark"] .withdrawal-badge { background: #263a55; color: #c6d7ef; }
+html[data-theme="dark"] :is(.withdrawal-quote, .response-form) { border-color: #334b6b; }
+html[data-theme="dark"] .order-note { background: #142a45; border-color: #2d4b70; color: #b9d2f3; }
+html[data-theme="dark"] :is(.order-note strong, .order-note p) { color: #bdd5f4; }
+html[data-theme="dark"] .warning-note { background: #332817; border-color: #725021; }
+html[data-theme="dark"] :is(.warning-note strong, .warning-note p) { color: #f9cf8e; }
+html[data-theme="dark"] .delivery-box { background: #10362c; border-color: #25634b; }
+html[data-theme="dark"] :is(.delivery-box strong, .delivery-box p) { color: #a0edc4; }
+html[data-theme="dark"] :is(.data-table th, .admin-panel .data-table th) { background: #14263e; color: #afc4e1; border-color: #293b55; }
+html[data-theme="dark"] :is(.data-table td, .admin-panel .data-table td) { color: #bfcee3; border-color: #24364f; }
+html[data-theme="dark"] :is(.data-table td > strong, .admin-panel .data-table td > strong, .admin-order-link strong, .admin-movement strong) { color: #e4efff; }
+html[data-theme="dark"] :is(.data-table td > span:not(.status), .data-table small, .admin-panel .data-table small, .admin-order-link span, .admin-detail-top p, .admin-detail-top > div > span:not(.status), .admin-detail-fields span, .admin-muted, .data-table td::before) { color: #9fb4d1; }
+html[data-theme="dark"] :is(.data-table tbody tr:hover, .admin-panel .data-table tbody tr:hover) { background: #162b46; }
+html[data-theme="dark"] :is(.table-amount, .admin-money) { color: #dfecff !important; }
+html[data-theme="dark"] .admin-row-action { background: #1b304c; color: #c0d6f5; border-color: #354f70; }
+html[data-theme="dark"] .admin-panel .admin-tabs > button:hover { background: #142a45; color: #d9e9ff; }
+html[data-theme="dark"] .admin-panel .admin-tabs > button.active { background: #19385f; border-color: #335f95; color: #bfddff; }
+html[data-theme="dark"] .admin-panel .admin-tabs > button span { background: #283e5b; color: #bdd0eb; }
+html[data-theme="dark"] .admin-panel .admin-tabs > button.active span { background: #315b8e; color: #e9f4ff; }
+html[data-theme="dark"] .admin-panel .admin-text-button { color: #86baff; }
+html[data-theme="dark"] .admin-person > span { background: #1a3a62; color: #b8d8ff; }
+html[data-theme="dark"] :is(.admin-paid, .admin-panel .data-table td > .admin-paid) { background: #153b30; border-color: #2a5c46; color: #86e7b2; }
+html[data-theme="dark"] .auth-screen { background: radial-gradient(ellipse at 50% 0, #102b4b, transparent 65%), #070f1d; }
+html[data-theme="dark"] :is(.auth-screen h1, .auth-screen .komisio-brand) { color: #e8f0ff; }
+html[data-theme="dark"] .auth-screen p { color: #a5b6cf; }
+html[data-theme="dark"] .auth-screen .komisio-mark { background: #fff; border-radius: 14px; }
+html[data-theme="dark"] .mobile-bottom-nav > button { color: #aec2df; }
+html[data-theme="dark"] .mobile-bottom-nav > button.active { color: #94c5ff; }
+html[data-theme="dark"] .mobile-bottom-nav > button.active .bottom-nav-icon { background: #1c3d66; }
+html[data-theme="dark"] .mobile-bottom-nav > button.active > span { color: #94c5ff; }
+html[data-theme="dark"] .status-processing { background: #17395f; border-color: #305c8d; color: #a0ceff; }
+html[data-theme="dark"] :is(.status-completed, .withdrawal-completed) { background: #133c2e; border-color: #2a674a; color: #8ee6b5; }
+html[data-theme="dark"] :is(.status-action_required, .status-awaiting_payment, .status-quote_proposed, .withdrawal-quoted, .withdrawal-approved) { background: #3c2c14; border-color: #6d4f23; color: #ffd48f; }
+html[data-theme="dark"] :is(.status-cancelled, .status-quote_rejected) { background: #422528; border-color: #734047; color: #ffb7b7; }
+html[data-theme="dark"] .status-awaiting_quote { background: #26364d; border-color: #425773; color: #c1d0e5; }
+html[data-theme="dark"] .toast { background: #17382e; color: #b4f5d2; border-color: #396a51; }
+html[data-theme="dark"] .toast-error { background: #422528; color: #ffd0d0; border-color: #734047; }
+@media (max-width: 800px) { .theme-toggle { padding: 10px; } .theme-toggle > span { display: none; } }
+@media (max-width: 640px) {
+  html[data-theme="dark"] :is(.reseller-orders .data-table tbody > tr, .reseller-transactions .data-table tbody > tr) { background: #111e32; border-color: #293b55; }
+  html[data-theme="dark"] :is(.orders-panel, .transaction-panel) { background: transparent; }
+}
+@media (max-width: 374px) {
+  .topbar { padding-left: 12px; padding-right: 12px; gap: 6px; }
+  .topbar .header-actions { gap: 0; }
+  .mobile-brand .komisio-mark { width: 25px; height: 25px; }
+  .mobile-brand .komisio-wordmark { font-size: 21px; letter-spacing: -1px; }
+  .mobile-brand > small { padding-left: 25px; font-size: 5px; letter-spacing: .6px; }
+}
+html[data-theme="dark"] .muted { color: #a5b6cf; }
+html[data-theme="dark"] .modal-footer { box-shadow: 0 -12px 15px #111e32d9; }
+html[data-theme="dark"] .admin-file-picker { background: #152941; border-color: #43648d; color: #c0d7f5; }
+html[data-theme="dark"] .admin-panel .data-table tbody tr { background:#111e32; border-color:#293b55; }
+html[data-theme="dark"] .admin-panel .data-table tbody tr:hover { background:#162b46; border-color:#43648d; }
+html[data-theme="dark"] .admin-modal-actions { background:#111e32; box-shadow:0 -10px 20px #111e32; border-color:#293b55; }
+html[data-theme="dark"] .admin-deliverable-list>div { background:#152941; border-color:#334b6b; color:#c1d2eb; }
+html[data-theme="dark"] .admin-deliverable-list a { color:#bfddff; }
+html[data-theme="dark"] .admin-delivery-preview { background:#152941; border-color:#334b6b; color:#dceaff; }
+html[data-theme="dark"] .modal :is(.admin-work-tools,.admin-work-next) .button-secondary { background:#172941; color:#d8e8ff; border-color:#354f70; }
+html[data-theme="dark"] :is(.admin-service-form .form-field > small, .admin-order-form .form-field > small) { color: #a5b6cf; }
+html[data-theme="dark"] .admin-movement .positive { color: #8ee6b5; background: #133c2e; }
+html[data-theme="dark"] .admin-movement .negative { color: #ffd48f; background: #3c2c14; }

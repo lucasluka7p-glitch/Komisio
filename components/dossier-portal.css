@@ -1,0 +1,28 @@
+.dossier-portal { min-height:100dvh; padding: 18px max(16px, env(safe-area-inset-left)); }
+.dossier-portal-top { max-width:860px; margin:auto; padding:8px 0 24px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.dossier-portal-top>a { font-weight:700; font-size:.9rem; text-decoration:underline; }
+.dossier-portal-page { max-width:860px; margin:0 auto 34px; display:grid; gap:16px; }
+.dossier-portal-card { padding:clamp(20px,5vw,36px); }
+.dossier-portal-card>small { letter-spacing:.08em; font-weight:800; }
+.dossier-portal-card h1 { font-size:clamp(1.7rem,6vw,2.6rem); margin:.35em 0; line-height:1.16; }
+.dossier-portal-card p { margin:12px 0 20px; }
+.dossier-portal-card h2 { font-size:1.38rem; margin-bottom:12px; }
+.dossier-portal-note { white-space:pre-line; overflow-wrap:anywhere; }
+.dossier-portal-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.dossier-portal-file { display:block; font-weight:650; text-decoration:underline; padding:10px 0; overflow-wrap:anywhere; }
+.dossier-portal-card details { margin-top:18px; }
+.dossier-portal-card summary { cursor:pointer; font-weight:650; }
+.dossier-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:18px 0 0}
+.dossier-steps li{border:1px solid var(--border,#7083a055);border-radius:11px;padding:10px;font-size:.85rem;line-height:1.35;overflow-wrap:break-word}
+.dossier-steps li[data-done=true]{border-color:#268f67;background:#268f6718}
+.dossier-steps strong{display:block}
+.dossier-steps small{display:block;margin-top:3px}
+.dossier-upload{display:grid;gap:12px}
+.dossier-upload input{max-width:100%;font-size:1rem}
+.dossier-upload input::file-selector-button{border:1px solid var(--border,#7083a060);background:transparent;color:inherit;border-radius:8px;padding:9px;font:inherit;margin-inline-end:8px}
+.dossier-portal .form-field[data-needs-check=true] :is(input,textarea,select){border-color:#bb7821}
+.dossier-portal .form-field[data-needs-check=true] small{font-weight:750}
+.dossier-portal .wa-drafts{min-width:0}
+.dossier-complement { margin:18px 0; padding:16px; border:1px solid var(--line,#7083a060); border-radius:12px; }
+.wa-next-actions ul { margin:8px 0; padding:0 0 0 20px; }
+.wa-next-actions a { text-decoration:underline; }

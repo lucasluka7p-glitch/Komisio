@@ -1,0 +1,1 @@
+ALTER TABLE "Order" ADD COLUMN "quoteItems" JSONB NOT NULL DEFAULT '[]';
