@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { dossierActor } from '@/lib/server/dossier-access';
 import { db } from '@/lib/server/db';
 import { handle, HttpError } from '@/lib/server/http';
@@ -12,12 +13,14 @@ export const GET=handle(async(request:Request, context:{params:Promise<{id:strin
   });
   if(!draft) throw new HttpError(404,'Document indisponible.');
   const file=await db.document.findFirst({
-    where:{id:fileId,publishedAt:{not:null},order:{userId:draft.userId,idempotencyKey:draft.submitKey,...(draft.orderId?{id:draft.orderId}:{})},
+    where:{id:fileId,...(actor.readOnly?{kind:'DELIVERABLE' as const,fieldKey:'supplier_receipt',mimeType:'application/pdf'}:{}),publishedAt:{not:null},order:{userId:draft.userId,idempotencyKey:draft.submitKey,...(draft.orderId?{id:draft.orderId}:{})},
       OR:[{kind:'PROVIDER_FEEDBACK'},{kind:'DELIVERABLE',order:{status:'COMPLETED'}}]},
-    select:{storageKey:true,fileName:true,mimeType:true},
+    select:{id:true,storageKey:true,fileName:true,mimeType:true},
   });
   if(!file) throw new HttpError(404,'Document indisponible.');
   const bytes=await loadFile(file.storageKey);
+  if(actor.readOnly&&(actor.receiptId!==file.id||createHash('sha256').update(bytes).digest('hex')!==actor.receiptSha256))
+    throw new HttpError(404,'Document indisponible.');
   return new Response(new Uint8Array(bytes),{headers:{'Content-Type':file.mimeType,'Content-Length':String(bytes.length),
     'Content-Disposition':`attachment; filename="document"; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
     'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"}});

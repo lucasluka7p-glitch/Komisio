@@ -238,6 +238,7 @@ export async function createOrder(
         fields: input.fields,
         formSnapshot: {
           resultBindingId:resultRoute?.id??null,
+          resultGroup:resultRoute?.groupId?{botId:resultRoute.botId,groupId:resultRoute.groupId}:null,
           ...(siteProvider?{siteAnswers}:{}),
           fields: service.fields,
           requiredDocuments: service.requiredDocuments,

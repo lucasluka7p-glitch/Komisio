@@ -1,3 +1,4 @@
+import {ownershipPrompt} from '../ownership-review';
 import {notificationDestinations} from './whatsapp-result-route';
 import {recordSignal} from './operations-signals';
 import {buyerFragment, buyerNameMatch, consolidateBuyerFragments} from '../whatsapp-buyer-fragments';
@@ -62,7 +63,7 @@ async function queueMediaReceipt(binding: WhatsAppBinding, jobId: string, text: 
   const pending = await db.whatsAppOutbox.findFirst({ where: { bindingId: binding.id, reference: { startsWith: prefix }, status: 'PENDING' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   if (pending) {
     // A separate sender may claim this receipt while the next file finishes.
-    const changed = await db.whatsAppOutbox.updateMany({ where: { id: pending.id, status: 'PENDING' }, data: { text: text.slice(0, 1000) } });
+    const changed = await db.whatsAppOutbox.updateMany({ where: { id: pending.id, status: 'PENDING' }, data: { text: text.slice(0, 3800) } });
     if (changed.count) return;
   }
   await queueWhatsAppReply(binding, prefix + jobId, text);
@@ -519,13 +520,14 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     const early=await takeEarlyBuyer(binding,draft.id);
     if(early==='awaiting'&&opened||early==='ambiguous')await recordSignal({kind:early==='awaiting'?'wa_buyer_review':'wa_buyer_conflict',ref:'draft:'+draft.id});
     await nextPrompt(draft.id,binding.userId);
-    const received=await db.whatsAppFile.findUnique({where:{sourceMessageId:job.id},select:{extraction:true}});
-    const hasPurchase=(received?.extraction as {documents?:{type?:string}[]}|null)?.documents?.some(document=>document.type==='purchase_declaration');
+    const check=await getWhatsAppDraft(draft.id,binding.userId);
+    const roles=check.ownership.required&&!check.ownership.confirmed
+      ?'\n'+ownershipPrompt(check.ownership,check.draft.number,check.draft.version):'';
     await queueMediaReceipt(binding,job.id,receipt+(intake?.count?`\n${intake.count} information${intake.count>1?'s':''} du message enregistrée${intake.count>1?'s':''}.`:'')+
       (intake?.ambiguousNames?'\nVérifiez la séparation nom et prénom sur la fiche.':'')+
       (intake&&'ambiguousRole'in intake?'\nPrécisez « ancien titulaire » ou « nouveau titulaire » devant le nom.':'')+
       (early==='applied'?'\nInfos envoyées avant les pièces rattachées : l’acheteur correspond à la cession.':early==='awaiting'?`\nInfos reçues avant le dossier : vérifiez la plaque, puis /associer #${draft.number} pour les utiliser.`:early==='ambiguous'?'\nLes infos reçues avant les pièces n’ont pas été rattachées. Vérifiez l’identité de l’acheteur.':'')+
-      (hasPurchase?'\nDéclaration d’achat : vérifiez l’ordre des titulaires sur le lien, ou tapez /voir.':''));
+      roles);
     return;
   }
   if(command?.command==='modifier'&&/^#?\d+(?:\s|$)/.test(command.argument)&&(/\s+\S/.test(command.argument)||!await activeDraft(binding))){
@@ -592,6 +594,11 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       await reply(supplier?providerFieldPrompt(supplier):`Indiquez la nouvelle valeur : ${whatsappFieldLabel(field.key,field.label)}${field.type==='date'?' (JJ/MM/AAAA)':''}.`);return;
     }
     if(command?.command==='confirm_roles'){
+      if(command.argument!==draft.number+'-'+draft.version){
+        const current=await getWhatsAppDraft(draft.id,binding.userId);
+        await reply(current.ownership.required?ownershipPrompt(current.ownership,current.draft.number,current.draft.version):'Aucune déclaration à confirmer pour ce dossier.');
+        return;
+      }
       const confirmed=await editWhatsAppDraft(draft.id,binding.userId,false,{action:'confirm_roles',expectedVersion:draft.version});
       if(!confirmed.missing.length)await editWhatsAppDraft(draft.id,binding.userId,false,{action:'review',expectedVersion:confirmed.draft.version,expectedBillingMode:confirmed.pricing.directProcessing?'DIRECT':'PREPAID'});
       await reply('Ordre des titulaires confirmé. '+(confirmed.missing.length?'Complétez la fiche avant l’envoi.':'Tapez /valider pour envoyer le dossier.'), 'roles');return;
@@ -599,7 +606,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     if (command?.command === 'annuler') { await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'cancel', expectedVersion: draft.version }); await reply('✅ Dossier annulé.'); return; }
     if (command?.command === 'valider'||command?.command==='confirmer') {
       const view=await getWhatsAppDraft(draft.id,binding.userId);
-      if(view.ownership.required&&!view.ownership.confirmed){await recordSignal({kind:'wa_submit_blocked',ref:'draft:'+draft.id});await reply('Déclaration d’achat détectée. Vérifiez l’ancien et le nouveau titulaire dans la fiche. Si l’ordre est correct, tapez /ordre confirmer. Sinon, corrigez les rôles sur le lien du dossier.'+depositLink(draft));return;}
+      if(view.ownership.required&&!view.ownership.confirmed){await recordSignal({kind:'wa_submit_blocked',ref:'draft:'+draft.id});await reply(ownershipPrompt(view.ownership,view.draft.number,view.draft.version));return;}
       if(view.missing.length){await recordSignal({kind:'wa_submit_blocked',ref:'draft:'+draft.id});await reply((await whatsappDraftSummary(draft.id,binding.userId))+(await nextPrompt(draft.id,binding.userId)));return;}
       const result = await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'submit', expectedVersion: draft.version }); const order = await db.order.findUniqueOrThrow({ where: { id: result.draft.orderId! } }); await reply(order.requiresQuote?`✅ *Dossier #${order.number} déposé*\nVotre devis sera envoyé après étude.`:await walletReply(order.id,binding.userId)); return; }
     if (command?.command === 'champ') {
@@ -626,7 +633,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'review', expectedVersion: view.draft.version,expectedBillingMode:view.pricing.directProcessing?'DIRECT':'PREPAID' });
       await db.whatsAppOutbox.updateMany({ where: { bindingId: binding.id, status: 'PENDING', reference: { startsWith: `receipt:${draft.id}:` } }, data: { status: 'CANCELLED' } });
       const heldBuyer=await db.whatsAppInbound.count({where:{bindingId:binding.id,status:'WAITING_BUYER',payload:{path:['intakeDraftId'],equals:draft.id}}});
-      await reply(summary+(heldBuyer?`\nInfos en attente : si elles concernent bien ce véhicule, tapez /associer #${draft.number}.`:'')+(view.ownership.required&&!view.ownership.confirmed?'\nDéclaration d’achat : vérifiez les rôles dans la fiche, puis /ordre confirmer.':'')); return;
+      await reply(summary+(heldBuyer?`\nInfos en attente : si elles concernent bien ce véhicule, tapez /associer #${draft.number}.`:'')); return;
     }
     if(intakeAmbiguous){await reply(`${intakeCount?`✅ ${intakeCount} information${intakeCount>1?'s':''} enregistrée${intakeCount>1?'s':''}.\n`:''}Précisez seulement le nom et le prénom.\nExemple : Nom : DUPONT · Prénom : ALICE`);return;}
     const prompt = await nextPrompt(draft.id, binding.userId);
@@ -636,6 +643,9 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       const summary=await whatsappDraftSummary(draft.id,binding.userId,false,completed);
       await editWhatsAppDraft(draft.id,binding.userId,false,{action:'review',expectedVersion:completed.draft.version,expectedBillingMode:completed.pricing.directProcessing?'DIRECT':'PREPAID'});
       await reply(summary);return;
+    }
+    if(completed.ownership.required&&!completed.ownership.confirmed&&!completed.processing){
+      await reply(ownershipPrompt(completed.ownership,draft.number,completed.draft.version)+prompt);return;
     }
     await reply(`✅ Dossier #${draft.number} · Enregistré.${prompt}`); return;
   }
@@ -690,8 +700,10 @@ export async function processWhatsAppJobs() {
   try{if(await automaticallySubmitWhatsAppDraft())return {configured:true,processed:1};}catch{console.error('Automatic WhatsApp submission deferred; dossier preserved.');}
   return { configured: true, processed: 0 };
 }
+import {receiptRoute,scheduleVerifiedPilot} from './receipt-route';
 export async function processWhatsAppOutbox() {
   if (!whatsappConfigured()) return { configured: false, sent: 0 };
+  try{await scheduleVerifiedPilot(db);}catch{console.error('Vérification du pilote différée.');}
   const stale = new Date(Date.now() - 5 * 60000);
   // Surface interrupted sends even when no further message is queued for this group.
   await db.whatsAppOutbox.updateMany({
@@ -728,11 +740,24 @@ export async function processWhatsAppOutbox() {
         const context=await db.presidentSivSubmission.findUnique({where:{id:head.feedbackSubmissionId},select:{feedbackState:true,externalStatus:true,order:{select:{status:true,userId:true}}}});
         if(!context||context.order.userId!==item.binding.userId||context.order.status!=='ACTION_REQUIRED'||!isProviderFailure(context.externalStatus)||feedbackState(context.feedbackState).key!==head.feedbackKey){await db.whatsAppOutbox.updateMany({where:{id:head.id,status:'PENDING'},data:{status:'CANCELLED',error:'Ce retour fournisseur a été remplacé ou le dossier a évolué.'}});return;}
       }
+      const strict=head.reference.startsWith('siv24-pdf:');
+      let expectedDigest:string|undefined;
+      if(strict){
+        const route=head.documentId?await receiptRoute(db,head.documentId):null;
+        expectedDigest=route?.digest;
+        if(!route||route.reference!==head.reference||route.binding.id!==item.bindingId||
+           route.binding.groupId!==item.binding.groupId||route.binding.botId!==item.binding.botId||
+           route.binding.conversation!==item.binding.conversation||route.binding.userId!==item.binding.userId||
+           head.attempts!==0||head.sendBefore<=new Date()){
+          await db.whatsAppOutbox.updateMany({where:{id:head.id,status:'PENDING'},data:{status:'CANCELLED',error:'Destination ou état non confirmé.'}});
+          return;
+        }
+      }
       const claimed = await db.whatsAppOutbox.updateMany({ where: { id: head.id, status: 'PENDING' }, data: { status: 'SENDING', attempts: { increment: 1 } } }); if (!claimed.count) return;
       try {
-        const providerMessageId = await sendWhatsAppText({ botId: item.binding.botId, id: head.id, phone: item.binding.phone, conversation: item.binding.conversation, groupId: item.binding.groupId, text: head.text, ...(head.documentId ? { documentId: head.documentId, userId: item.binding.userId } : {}) });
+        const providerMessageId = await sendWhatsAppText({ expectedDigest, botId: item.binding.botId, id: head.id, phone: item.binding.phone, conversation: item.binding.conversation, groupId: item.binding.groupId, text: head.text, ...(head.documentId ? { documentId: head.documentId, userId: item.binding.userId } : {}) });
         await db.whatsAppOutbox.update({ where: { id: head.id }, data: { status: 'SENT', sentAt: new Date(), providerMessageId, error: null,nextAttemptAt:null } }); sent++;
-      } catch(error) { await db.whatsAppOutbox.update({ where: { id: head.id }, data: whatsappDeliveryFailure(error,head.attempts+1) }); await recordSignal({kind:'wa_delivery_failed',ref:'binding:'+item.bindingId}); }
+      } catch(error) { await db.whatsAppOutbox.update({ where: { id: head.id }, data: strict?{status:'UNKNOWN',nextAttemptAt:null,error:'Résultat incertain, aucune relance automatique.'}:whatsappDeliveryFailure(error,head.attempts+1) }); await recordSignal({kind:'wa_delivery_failed',ref:'binding:'+item.bindingId}); }
     } finally { await db.whatsAppBinding.updateMany({ where: { id: item.bindingId, sendingAt: lease }, data: { sendingAt: null } }); }
   }));
   return { configured: true, sent };

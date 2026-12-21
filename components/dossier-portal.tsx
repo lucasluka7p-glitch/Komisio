@@ -10,6 +10,7 @@ type Portal = {
   draft: WhatsAppDraftView;
   files: number;
   queued: number;
+  readOnly?: boolean;
   uploadAvailable: boolean;
   order?: {
     number: number;
@@ -39,6 +40,7 @@ export function DossierPortal({id}:{id:string}) {
       const url='/api/whatsapp/drafts/'+encodeURIComponent(id)+'/portal';
       if(tryTelegram){
         const hash=window.location.hash.slice(1);
+        if(hash&&!/^[a-zA-Z0-9_-]{1,80}\.dossier1\.[a-f0-9]{64}$/.test(hash)){setGate('denied');setError('Lien de dossier invalide.');return;}
         if(/^[a-zA-Z0-9_-]{1,80}\.dossier1\.[a-f0-9]{64}$/.test(hash))accessToken.current=hash;
       }
       const token=accessToken.current;
@@ -112,7 +114,7 @@ export function DossierPortal({id}:{id:string}) {
   const draft=portal?.draft, order=portal?.order;
   const supplementNote='Komisio a reçu une pièce complémentaire. Elle reste à vérifier par l’équipe.';
   const note=order?.events.find(event=>event.note&&event.note!==supplementNote)?.note;
-  const complement=order?.status==='ACTION_REQUIRED';
+  const complement=!portal?.readOnly&&order?.status==='ACTION_REQUIRED';
   return <main className="dossier-portal">
     <header className="dossier-portal-top"><Brand/><a href="/">Espace Komisio</a></header>
     <div className="dossier-portal-page">
@@ -124,7 +126,7 @@ export function DossierPortal({id}:{id:string}) {
       {draft&&gate==='ready'&&<>
         <section className="panel dossier-portal-card">
           {accessToken.current&&<p>Ce lien donne accès à ce dossier. Partagez-le uniquement avec les personnes concernées.</p>}
-          <small>DOSSIER KOMISIO</small>
+          <small>{portal?.readOnly?'DOSSIER KOMISIO · LECTURE SEULE':'DOSSIER KOMISIO'}</small>
           <h1>{draft.service?.name||'Carte grise'} · #{order?.number??draft.number}</h1>
           {order?<p><strong>{statusLabels[order.status]}</strong> · Mis à jour le {dateFR(order.updatedAt)}</p>:
             draft.status==='CANCELLED'?<p>Le dossier a été annulé. Le dépôt est fermé.</p>:
@@ -153,7 +155,7 @@ export function DossierPortal({id}:{id:string}) {
         </>}
         {toast&&<p role={toast.error?'alert':'status'}>{toast.message}</p>}
         {order&&<section className="panel dossier-portal-card">
-          <h2>Réponse et justificatifs</h2>
+          <h2>{portal?.readOnly?'Justificatif PDF':'Réponse et justificatifs'}</h2>
           {(order.responseAvailable||complement)&&note&&<p className="dossier-portal-note">{note}</p>}
           {!order.responseAvailable&&!complement&&<p>Aucun retour pour le moment. Revenez sur ce même lien pour le consulter.</p>}
           {complement&&<div className="dossier-complement">

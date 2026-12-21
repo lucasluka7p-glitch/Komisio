@@ -9,10 +9,10 @@ const row=(id:string,group:string|null,userId='rep-a',opts:Partial<{botId:string
 });
 const a=row('a','12345@g.us'),a2=row('a2',a.groupId),b=row('b','67890@g.us'),dm=row('dm',null),foreign=row('other','99999@g.us','rep-b');
 const fake=(bindings:ReturnType<typeof row>[],formSnapshot:unknown={},draft?:ReturnType<typeof row>,orderOwner='rep-a')=>{
- function match(row:Record<string,unknown>,where:Record<string,unknown>){return Object.entries(where).every(([k,v])=>k==='bot'||row[k]===v);}
+ function match(row:Record<string,unknown>,where:Record<string,unknown>){return Object.entries(where).every(([k,v])=>k==='bot'||k==='user'||row[k]===v);}
  return {
   order:{findFirst:async({where}:{where:{userId:string;id:string}})=>where.userId===orderOwner&&where.id==='order-a'?{formSnapshot}:null},
-  whatsAppDraft:{findFirst:async({where}:{where:{userId:string}})=>draft?.userId===where.userId?{binding:draft}:null},
+  whatsAppDraft:{count:async()=>0,findFirst:async({where}:{where:{userId:string}})=>draft?.userId===where.userId?{binding:draft}:null},
   whatsAppBinding:{
    findFirst:async({where}:{where:Record<string,unknown>})=>bindings.find(row=>match(row,where))??null,
    findMany:async({where}:{where:Record<string,unknown>})=>bindings.filter(row=>match(row,where)),
@@ -74,7 +74,7 @@ test('retour fournisseur et justificatif web sont mis en file pour le groupe att
     findMany:async()=>published?[]:[{id:'proof-a',fieldKey:'supplier_receipt'}],
     update:async()=>{published=true;},
     updateMany:async()=>({count:0}),
-    findFirst:async()=>({orderId:order.id}),
+    findFirst:async()=>({orderId:order.id,order:{...order,formSnapshot:{resultBindingId:b.id,resultGroup:{botId:b.botId,groupId:b.groupId}}}}),
    },
    auditLog:{create:async()=>({})},
    whatsAppOutbox:{upsert:async({where,create}:{where:{reference:string};create:{bindingId:string;documentId?:string}})=>{

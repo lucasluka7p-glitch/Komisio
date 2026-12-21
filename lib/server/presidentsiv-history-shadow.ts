@@ -48,7 +48,7 @@ type Location={text:string};
 type Row={whole:Location;cells:Location[];label:string;detail:boolean;receiptHrefs:Set<string>;detailRefs:Set<string>;malformed:boolean};
 type Frame={name:string;hidden:boolean;foreign:boolean;row?:Row;cell?:Location};
 
-export function inspectHistoryHtml(html:string,scope:string,number:number,reference:string,origin:string,diagnostic?:{inventory:HistoryInventory|null}):HistoryShadowResult{
+export function inspectHistoryHtml(html:string,scope:string,number:number,reference:string,origin:string,diagnostic?:{inventory:HistoryInventory|null},onReceipt?:(id:string)=>void):HistoryShadowResult{
  if(diagnostic)diagnostic.inventory=null;
  if(!html||!formRe.test(scope)||!refRe.test(reference)||!Number.isSafeInteger(number)||number<1)return 'not_available';
  if(html.length>2*1024*1024)return 'oversize';
@@ -138,5 +138,29 @@ export function inspectHistoryHtml(html:string,scope:string,number:number,refere
  if(diagnostic)diagnostic.inventory={recognizedDossiers:dossiers.size,otherDossiers:[...dossiers.values()].filter(Boolean).length,countCapped};
  if(found.length>1)return 'ambiguous';
  if(!found.length)return 'no_exact_row';const r=found[0];
+ if(onReceipt&&r.detail&&r.detailRefs.size===1&&r.receiptHrefs.size===1&&!r.malformed)
+  onReceipt([...r.receiptHrefs][0].slice(prefix.length));
  return !r.detail?'reference_mismatch':r.receiptHrefs.size===1?'found':r.receiptHrefs.size>1?'ambiguous':'no_exact_anchor';
+}
+
+// Inspect string data only. Never evaluate script content or follow a supplied URL.
+export function serializedReceiptIds(html:string,scope:string,reference:string):string[]{
+ if(!formRe.test(scope)||!refRe.test(reference)||html.length>2*1024*1024)return [];
+ const prefix='/api/public/form-links/'+scope+'/jobs/'+reference+'/receipts/';
+ const ids=new Set<string>();
+ for(const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)){
+  const source=match[1].trim();
+  const packet=/^self\.__next_f\.push\(([\s\S]*)\);?$/.exec(source);
+  if(!packet)continue;
+  let data:unknown;
+  try{data=JSON.parse(packet[1]);}catch{continue;}
+  if(!Array.isArray(data)||data[0]!==1||typeof data[1]!=='string')continue;
+  for(const entry of data[1].matchAll(/"([^"\r\n]*)"/g)){
+   const value=entry[1];
+   if(!value.startsWith(prefix))continue;
+   const receipt=/^([A-Za-z0-9_-]{1,120})\?download=1$/.exec(value.slice(prefix.length));
+   if(receipt)ids.add(receipt[1]);
+  }
+ }
+ return [...ids];
 }

@@ -1,3 +1,4 @@
+import {receiptRoute} from './receipt-route';
 import type { Prisma } from '@prisma/client';
 import { orderDeliveryCaption } from '../order-delivery';
 import { queueNotification } from './telegram';
@@ -13,6 +14,13 @@ export async function publishOrderDeliverables(tx:Prisma.TransactionClient,order
   const message=document.fieldKey==='supplier_receipt'
     ?'✅ Accusé positif\n'+caption+'\n📎 Démarche terminée. Votre justificatif est joint.'
     :caption;
+  if(document.fieldKey==='supplier_receipt'){
+   const route=await receiptRoute(tx,document.id);
+   if(route)await tx.whatsAppOutbox.upsert({where:{reference:route.reference},update:{},
+    create:{reference:route.reference,bindingId:route.binding.id,documentId:document.id,
+     text:message.slice(0,3800),sendBefore:new Date(Date.now()+7*86400000)}});
+   continue;
+  }
   await queueWhatsAppUserNotification(tx,order.userId,message,document.id,undefined,`delivery:${order.id}:${document.id}`,order.id);
  }
  await queueNotification(tx,order.user.telegramId,`${caption}\n\n${pending.length} livrable${pending.length>1?'s':''} disponible${pending.length>1?'s':''} dans votre espace Komisio.`);

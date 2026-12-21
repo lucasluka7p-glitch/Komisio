@@ -20,8 +20,8 @@ export const GET = handle(async (request: Request, context: { params: Promise<{i
         select:{submittedAt:true,externalStatus:true,lastSyncedAt:true}},
       supplierDispatches:{where:{kind:'INITIAL',messages:{some:{},every:{status:'SENT'}}},take:1,select:{id:true}},
 
-      events:{orderBy:{createdAt:'desc'},take:30,select:{status:true,createdAt:true,note:true}},
-      documents:{where:{publishedAt:{not:null},OR:[{kind:'PROVIDER_FEEDBACK'},{kind:'DELIVERABLE',order:{status:'COMPLETED'}}]},
+      events:{orderBy:{createdAt:'desc'},take:actor.readOnly?0:30,select:{status:true,createdAt:true,note:true}},
+      documents:{where:{...(actor.readOnly?{id:actor.receiptId??{in:[]},kind:'DELIVERABLE' as const,fieldKey:'supplier_receipt',mimeType:'application/pdf'}:{}),publishedAt:{not:null},OR:[{kind:'PROVIDER_FEEDBACK'},{kind:'DELIVERABLE',order:{status:'COMPLETED'}}]},
         select:{id:true,fileName:true,kind:true},orderBy:{publishedAt:'desc'}},
     },
   });
@@ -36,12 +36,12 @@ export const GET = handle(async (request: Request, context: { params: Promise<{i
   if(order){
     const provider=order.presidentSivSubmissions[0];
     const transmitted=!!provider||!!order.supplierDispatches.length;
-    const responseAvailable=!!order.documents.length||order.status==='COMPLETED'||
+    const responseAvailable=actor.readOnly?!!order.documents.length:!!order.documents.length||order.status==='COMPLETED'||
       (!!provider?.lastSyncedAt&&order.status==='ACTION_REQUIRED'&&['FAILED','REFUSED','NEEDS_MANUAL','CANCELLED'].includes(provider.externalStatus||''));
     const {presidentSivSubmissions:_provider,supplierDispatches:_dispatches,...publicOrder}=order;
     progress={...publicOrder,transmitted,responseAvailable};
   }
-  return json({draft:{id:draft.id,number:draft.number,serviceId:draft.serviceId,service:draft.service,version:draft.version,
-    status:order?'SUBMITTED':draft.status}, files:draft._count.files, queued,
+  return json({readOnly:actor.readOnly,draft:{id:draft.id,number:draft.number,serviceId:draft.serviceId,service:draft.service,version:draft.version,
+    status:order?'SUBMITTED':draft.status}, files:actor.readOnly?0:draft._count.files, queued,
     uploadAvailable:actor.guest&&open&&draft.createdAt.getTime()+DEPOSIT_VALID_MS>Date.now(),order:progress});
 });

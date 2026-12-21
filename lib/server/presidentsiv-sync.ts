@@ -1,10 +1,11 @@
+import {assertReceipt} from './verified-receipt';
 import {parseDetailShapeArm,type DetailShape} from './presidentsiv-detail-shape';
 import type {PortalProbeReason as DetailShapeProbeReason} from '../presidentsiv-portal';
 import {recordSignal} from './operations-signals';
 import {providerFailureSignal} from '../operations-signals';
 import {feedbackState,isProviderFailure,providerFeedbackKey,providerFailureNote} from '../provider-feedback';
 import {publishProviderFeedback} from './provider-feedback';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {db,serializable} from './db';
 import {PresidentSivClient,decryptPresidentSiv,encryptPresidentSiv} from './presidentsiv-client';
 import {providerSnapshot} from '../presidentsiv-status';
@@ -16,13 +17,14 @@ import {assertOriginalDocumentReturned} from '../original-document';
 const leaseMs=5*60000;
 const receiptConfirmationMs=2000;
 /** Read-only polling of existing references. Never creates, retries, cancels or modifies a remote job. */
-export async function syncPresidentSivResults(submissionId?:string){
+export async function syncPresidentSivResults(submissionId?:string,pilot=false){
+ if(pilot&&!submissionId)throw Error("Pilote sans référence.");
  const now=new Date();
  const claim=await serializable(async tx=>{
   const connection=await tx.presidentSivConnection.findUnique({where:{id:'platform'}});
   if(!connection?.enabled||connection.status!=='CONNECTED'||connection.sendingAt&&connection.sendingAt.getTime()>Date.now()-leaseMs)return null;
-  const row=await tx.presidentSivSubmission.findFirst({where:{configVersion:connection.configVersion,externalReference:{not:null},...(submissionId?{id:submissionId}:{submittedAt:{gte:new Date(Date.now()-30*86400000)},OR:[{nextSyncAt:null},{nextSyncAt:{lte:now}}]})},orderBy:[{nextSyncAt:{sort:'asc',nulls:'first'}},{createdAt:'asc'}]});
-  if(!row)return null;
+  const row=await tx.presidentSivSubmission.findFirst({where:{order:{number:pilot?59:{not:59}},configVersion:connection.configVersion,externalReference:{not:null},...(submissionId?{id:submissionId}:{submittedAt:{gte:new Date(Date.now()-30*86400000)},OR:[{nextSyncAt:null},{nextSyncAt:{lte:now}}]})},orderBy:[{nextSyncAt:{sort:'asc',nulls:'first'}},{createdAt:'asc'}]});
+  if(!row||pilot&&Object.keys(row.importedReceipts||{}).length)return null;
   await tx.presidentSivConnection.update({where:{id:'platform'},data:{sendingAt:now}});
   await tx.presidentSivSubmission.update({where:{id:row.id},data:{nextSyncAt:new Date(Date.now()+60000)}});
   return {connection,row};
@@ -30,17 +32,24 @@ export async function syncPresidentSivResults(submissionId?:string){
  if(!claim)return {synced:0};
  const {connection,row}=claim;let api:PresidentSivClient|undefined;
  let feedbackImage:{id:string;storageKey:string;mime:string;bytes:number;shotId:string}|undefined,feedbackImageError:string|null=null;
- const staged:{receipt:string;id:string;key:string;mime:string;size:number}[]=[];let committed=false;
+ const staged:{receipt:string;id:string;key:string;mime:string;size:number;digest:string}[]=[];let committed=false;
  try{
   api=new PresidentSivClient(decryptPresidentSiv(connection.tokenEncrypted,'token'),connection.cookiesEncrypted?decryptPresidentSiv(connection.cookiesEncrypted,'cookies'):undefined);
   const response=await api.lookup(row.externalReference!);
   if(response.status!==200)throw Error(response.status===401||response.status===403?'Autorisation fournisseur à renouveler.':'Le fournisseur ne répond pas. Nouvelle vérification programmée.');
   const snapshot=providerSnapshot(response.body);
+  if(pilot&&(snapshot.status!=='COMPLETED'||Object.keys(row.importedReceipts||{}).length))throw Error('Pilote en attente.');
+  if(snapshot.status==='COMPLETED'&&[response.body.reference,response.body.externalReference].some(value=>
+    value!=null&&value!==row.externalReference&&value!==row.reference))throw Error('Références incompatibles.');
   if(!snapshot.status)throw Error('Statut fournisseur non reconnu. Vérification manuelle nécessaire.');
   if(snapshot.demarcheType&&snapshot.demarcheType!==row.demarcheType)throw Error('La référence fournisseur ne correspond pas à la démarche. Vérification manuelle nécessaire.');
   const imported=(row.importedReceipts&&typeof row.importedReceipts==='object'&&!Array.isArray(row.importedReceipts)?row.importedReceipts:{}) as Record<string,string>;
   let fromPortal=false,receiptTemporarilyUnavailable=false;
-  const portalMode=process.env.KOMISIO_SIV24_PORTAL_RECEIPTS;
+  const portalMode=pilot?'on':process.env.KOMISIO_SIV24_PORTAL_RECEIPTS??'on';
+  if(snapshot.status==='COMPLETED'&&(row.reviewRequired||snapshot.receipts.length>1||
+    Object.keys(imported).length&&snapshot.receipts.some(id=>!Object.hasOwn(imported,id))))throw Error('Justificatif ambigu.');
+  if(snapshot.status==='COMPLETED'&&Object.keys(imported).length&&!snapshot.receipts.length)
+   snapshot.receipts=Object.keys(imported);
   // Exact diagnostic only: off by default, does not re-use IDs or modify notification/document state.
   // Never run alongside a normal portal read; keep its global mode explicitly off.
   if((portalMode===undefined||portalMode===''||portalMode==='off')&&
@@ -78,17 +87,25 @@ export async function syncPresidentSivResults(submissionId?:string){
    try{ids=await api.receiptIdsFromPortal(row.externalReference!,v=>{reason=v;});}
    catch{/* Keep routine supplier polling and do not treat a portal outage as a missing job. */}
    console.info(JSON.stringify({event:'komisio_siv24_portal_receipts',count:ids.length,shadow:portalMode==='shadow',...(portalMode==='shadow'?{reason}:{})}));
-   if(portalMode==='on'&&ids.length){snapshot.receipts=ids;fromPortal=true;}
+   if(portalMode==='on'){
+    if(!ids.length){
+     const order=await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true}});
+     await api.inspectCompletedHistory(order.number,row.externalReference!,id=>ids.push(id));
+    }
+    if(ids.length>1)throw Error('Justificatifs ambigus.');
+    if(ids.length){snapshot.receipts=ids;fromPortal=true;}
+   }
   }
   if(snapshot.status==='COMPLETED')for(const receipt of snapshot.receipts.filter(id=>!imported[id]).slice(0,1)){
    if(imported[receipt])continue;
    let bytes:Buffer;
    try{bytes=await api.receipt(row.externalReference!,receipt);}catch{receiptTemporarilyUnavailable=true;break;}
+   await assertReceipt(bytes,row.externalReference!,row.payload);
    const mime=fileMime(bytes);if(!mime||fromPortal&&(mime!=='application/pdf'||!bytes.subarray(0,5).equals(Buffer.from('%PDF-'))))throw Error('Le fournisseur a renvoyé un fichier non reconnu. Vérifiez le livrable.');
-   staged.push({receipt,id:randomUUID(),key:await storeFile(bytes),mime,size:bytes.length});
+   staged.push({receipt,digest:createHash('sha256').update(bytes).digest('hex'),id:randomUUID(),key:await storeFile(bytes),mime,size:bytes.length});
   }
   // Disabled by default. A human-attested same-form grant is required before this one-shot probe is enabled.
-  if(process.env.KOMISIO_SIV24_PDF_PROOF==='once_v1'&&snapshot.status==='COMPLETED'&&row.externalStatus==='COMPLETED'&&
+  if(!pilot&&process.env.KOMISIO_SIV24_PDF_PROOF==='once_v1'&&snapshot.status==='COMPLETED'&&row.externalStatus==='COMPLETED'&&
      !row.reviewRequired&&connection.cookiesEncrypted&&snapshot.receipts.length===0&&Object.keys(imported).length===0){
    const rawGrant=process.env.KOMISIO_SIV24_PDF_PROOF_GRANT||'';
    try{
@@ -153,9 +170,29 @@ export async function syncPresidentSivResults(submissionId?:string){
   }
   await serializable(async tx=>{
    const current=await tx.presidentSivSubmission.findUniqueOrThrow({where:{id:row.id}}),order=await tx.order.findUniqueOrThrow({where:{id:row.orderId},include:{user:true,walletReservation:true,originalDocument:true}});
+   if(staged.length&&(current.reviewRequired||current.version!==row.version||current.orderId!==row.orderId||
+      Object.keys(current.importedReceipts||{}).length))throw Error('Dossier modifié.');
    if(current.externalReference!==row.externalReference||current.configVersion!==connection.configVersion)throw Error('La référence du dossier a changé.');
    const docs={...(current.importedReceipts as Record<string,string>)};
    for(const file of staged){if(docs[file.receipt])throw Error('Un autre import a déjà enregistré le fichier.');await tx.document.create({data:{id:file.id,orderId:order.id,ownerId:order.userId,serviceId:order.serviceId,kind:'DELIVERABLE',fileName:`Dossier-${order.number}-${Object.keys(docs).length+1}.${file.mime==='application/pdf'?'pdf':file.mime==='image/png'?'png':'jpg'}`,mimeType:file.mime,bytes:file.size,storageKey:file.key,fieldKey:'supplier_receipt'}});docs[file.receipt]=file.id;}
+   if(pilot){
+    const rule=await tx.dossierRestriction.findUnique({where:{orderId:order.id}});
+    if(order.number!==59||!rule||rule.revokedAt||rule.userId!==order.userId||current.reviewRequired||
+       !['PROCESSING','COMPLETED'].includes(order.status)||order.billingMode!=='DIRECT'||order.walletReservation||
+       current.externalStatus!=='COMPLETED'||staged.length!==1||Object.keys(docs).length!==1||
+       await tx.document.count({where:{orderId:order.id,fieldKey:'supplier_receipt'}})!==1)
+     throw Error('Publication pilote refusée.');
+    assertOriginalDocumentReturned(order.originalDocument);
+    if(order.status==='PROCESSING')await tx.order.update({where:{id:order.id},data:{status:'COMPLETED',deliveryLabel:'SIV24',
+     events:{create:{status:'COMPLETED',actorId:order.userId,note:'Justificatif vérifié et disponible dans ce dossier.'}}}});
+    const pinned=await tx.dossierRestriction.updateMany({where:{orderId:order.id,revokedAt:null,receiptId:null},
+     data:{receiptId:staged[0].id,receiptSha256:staged[0].digest}});
+    if(pinned.count!==1)throw Error('Justificatif déjà rattaché ou accès révoqué.');
+    await tx.document.update({where:{id:staged[0].id},data:{publishedAt:now}});
+    await tx.presidentSivSubmission.update({where:{id:row.id},data:{importedReceipts:docs,externalStatus:'COMPLETED',
+     lastSyncedAt:now,syncError:null,version:{increment:1}}});
+    return;
+   }
    const statusChanged=current.externalStatus!==snapshot.status,active=['PROCESSING','ACTION_REQUIRED'].includes(order.status),action=['FAILED','REFUSED','NEEDS_MANUAL','CANCELLED'].includes(snapshot.status!);
    let localError:string|null=feedbackImageError;
    if(snapshot.status==='COMPLETED'&&active){

@@ -1,6 +1,6 @@
 import {feedbackState,isProviderFailure} from '../provider-feedback';
 import {WhatsAppNotAttempted} from '../whatsapp-delivery';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { HttpError } from './http';
 import { integrationEndpoint } from './integrations';
 import { MAX_FILE_BYTES, fileMime, videoMime } from './storage';
@@ -49,14 +49,16 @@ export async function downloadWhatsAppMedia(mediaId: string) {
   if (metadata.sha256) { const { createHash } = await import('node:crypto'); const hash = createHash('sha256').update(bytes); const hex = hash.digest('hex'); const expected = String(metadata.sha256); if (expected !== hex && expected !== Buffer.from(hex, 'hex').toString('base64')) throw new HttpError(502, 'Intégrité de la pièce invalide.'); }
   return { bytes, mimeType };
 }
-export async function sendWhatsAppText(input: { botId?: string; id: string; phone: string; conversation: string; groupId: string | null; text: string; documentId?: string; userId?: string }) {
+export async function sendWhatsAppText(input: { expectedDigest?:string; botId?: string; id: string; phone: string; conversation: string; groupId: string | null; text: string; documentId?: string; userId?: string }) {
   let media: { base64: string; mimeType: string; filename: string } | undefined;
   if (input.documentId) {
     const { db } = await import('./db'); const { loadFile } = await import('./storage');
     const document = await db.document.findFirst({ where: { id: input.documentId, publishedAt:{not:null},order:{userId:input.userId||'__none__'},OR:[{kind:'DELIVERABLE',order:{status:'COMPLETED'}},{kind:'PROVIDER_FEEDBACK',ownerId:input.userId||'__none__',order:{status:'ACTION_REQUIRED'}}] } });
     if (!document || document.bytes > MAX_FILE_BYTES) throw new HttpError(409, 'Livrable indisponible.');
     if(document.kind==='PROVIDER_FEEDBACK'){const context=await db.presidentSivSubmission.findFirst({where:{orderId:document.orderId!,feedbackState:{path:['documentId'],equals:document.id}},select:{feedbackState:true,externalStatus:true}});if(!context||!isProviderFailure(context.externalStatus)||feedbackState(context.feedbackState).documentId!==document.id)throw new HttpError(409,'Ce retour fournisseur a été remplacé.');}
-    media = { base64: Buffer.from(await loadFile(document.storageKey)).toString('base64'), mimeType: document.mimeType, filename: document.fileName.replace(/[\x00-\x1f/\\]/g, '_').slice(0, 100) };
+    const bytes=Buffer.from(await loadFile(document.storageKey));
+    if(input.expectedDigest&&createHash('sha256').update(bytes).digest('hex')!==input.expectedDigest)throw new HttpError(409,'Justificatif modifié.');
+    media = { base64: bytes.toString('base64'), mimeType: document.mimeType, filename: document.fileName.replace(/[\x00-\x1f/\\]/g, '_').slice(0, 100) };
   }
   if (whatsappTransport() === 'WEB') {
     return sendWhatsAppWebMessage({botId:input.botId,id:input.id,to:input.conversation,groupId:input.groupId,text:input.text,sender:input.phone,media});

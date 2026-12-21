@@ -10,7 +10,8 @@ export function whatsappCommand(text: string) {
   if (whatsappServices[value]) return { command: 'start', serviceId: whatsappServices[value], argument: '' };
   const split = body.match(/^(\S+)(?:\s+([\s\S]*))?$/);
   if(!split)return null;
-  if(/^(?:ordre)\s+confirmer$/i.test(body.trim()))return {command:'confirm_roles',argument:''};
+  const roles=/^ordre\s+confirmer(?:\s+(\d+-\d+))?$/i.exec(body.trim());
+  if(roles)return {command:'confirm_roles',argument:roles[1]||''};
   const command=split[1].normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   // Ordinary names and addresses remain field answers, never accidental commands.
   if(!slash&&!['accepter','refuser','confirmer','payer','statut','devis','solde','aide','help','guide','services','voir','reprendre','details','pieces','modifier','valider','annuler','relire','support','livrable'].includes(command))return null;

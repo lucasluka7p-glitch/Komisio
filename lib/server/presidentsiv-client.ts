@@ -70,7 +70,7 @@ export class PresidentSivClient {
   throw new HttpError(502,'Trop de redirections fournisseur.');
  }
  /** A single ordinary read in the application's existing session. No redirects, no claiming, no session retention changes. */
- async inspectCompletedHistory(number:number,reference:string):Promise<import('./presidentsiv-history-shadow').HistoryShadowResult|import('./presidentsiv-history-shadow').HistoryObservation>{
+ async inspectCompletedHistory(number:number,reference:string,onReceipt?:(id:string)=>void):Promise<import('./presidentsiv-history-shadow').HistoryShadowResult|import('./presidentsiv-history-shadow').HistoryObservation>{
   const path='/f/'+encodeURIComponent(this.token)+'/saisies';
   const cookie=this.cookies.filter(c=>(!c.expires||c.expires>Date.now())&&(path===c.path||path.startsWith(c.path.endsWith('/')?c.path:c.path+'/'))).map(c=>c.name+'='+c.value).join('; ');
   if(!cookie)return 'session_unavailable';
@@ -91,7 +91,14 @@ export class PresidentSivClient {
   catch{return 'parser_load_failed';}
   try{
    const observation:import('./presidentsiv-history-shadow').HistoryObservation={outcome:'parser_failed',inventory:null};
-   observation.outcome=inspect(html,this.token,number,reference,this.origin,observation);
+   const candidates=new Set<string>();
+   observation.outcome=inspect(html,this.token,number,reference,this.origin,observation,id=>candidates.add(id));
+   if(onReceipt&&['no_exact_row','no_exact_anchor','found'].includes(observation.outcome)){
+    const {serializedReceiptIds}=await import('./presidentsiv-history-shadow');
+    for(const id of serializedReceiptIds(html,this.token,reference))candidates.add(id);
+    if(candidates.size>1)return 'ambiguous';
+    if(candidates.size===1)onReceipt([...candidates][0]);
+   }
    return observation;
   }
   catch{return 'parser_failed';}
@@ -178,7 +185,7 @@ export class PresidentSivClient {
   const path='/api/public/form-links/'+encodeURIComponent(this.token)+'/jobs/'+encodeURIComponent(reference)+'/'+kind+'/'+encodeURIComponent(id)+(kind==='receipts'?'?download=1':'');
   const cookie=this.cookies.filter(c=>(!c.expires||c.expires>Date.now())&&path.startsWith(c.path)).map(c=>c.name+'='+c.value).join('; ');
   const response=await fetch(new URL(path,this.origin),{headers:{cookie,accept:'application/pdf,image/png,image/jpeg',origin:vendorOrigin,referer:vendorOrigin+'/f/'+encodeURIComponent(this.token)},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(kind==='shots'?30000:15000)});
-  if(!response.ok)throw new HttpError(502,'Le livrable fournisseur est momentanément indisponible.');
+  if(response.status!==200||kind==='receipts'&&!/^application\/pdf(?:;|$)/i.test(response.headers.get('content-type')||''))throw new HttpError(502,'Le livrable fournisseur est momentanément indisponible.');
   const reader=response.body?.getReader(),parts:Uint8Array[]=[];let size=0;
   if(reader)for(;;){const p=await reader.read();if(p.done)break;size+=p.value.length;if(size>10*1024*1024){await reader.cancel();throw new HttpError(502,'Livrable fournisseur trop volumineux.');}parts.push(p.value);}
   return Buffer.concat(parts);

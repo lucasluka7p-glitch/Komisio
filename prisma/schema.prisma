@@ -620,3 +620,17 @@ model OperationsSignal {
 
   @@index([createdAt])
 }
+
+// Restricts the existing dossier1 credential. Never store a bearer token.
+model DossierRestriction {
+  receiptId String? @unique
+  receiptSha256 String?
+  orderId String @id
+  draftId String @unique
+  userId String
+  bindingId String
+  botId String
+  groupId String
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+}

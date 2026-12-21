@@ -1,3 +1,4 @@
+import {ownershipPrompt,sameHolder} from '../ownership-review';
 import {recordSignal} from './operations-signals';
 import {enrichWhatsAppVehicle} from './provider-lookup';
 import {prepareWhatsAppProvider,providerAnswers,providerCustomerName} from './whatsapp-provider';
@@ -78,6 +79,8 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
     changed(oldFields,action.fields)||changed(previousAnswers,action.providerValues||{}):false;
   await serializable(async tx => {
     const draft = await tx.whatsAppDraft.findUniqueOrThrow({ where: { id } }); assertEditable(draft, action.expectedVersion);
+    if(view.ownership.required&&(action.action==='confirm_roles'||action.action==='review')&&sameHolder(view.ownership.former,view.ownership.next))
+      throw new HttpError(409,'Les deux titulaires semblent identiques. Vérifiez les noms avant de confirmer.');
     if(action.action==='provider'){
       const allowed=presidentSivOverrideKeys(draft.serviceId);if(Object.keys(action.values).some(k=>!allowed.includes(k)))throw new HttpError(400,'Champ fournisseur inconnu.');
       const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
@@ -174,10 +177,8 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
   const count=draft.files.filter(includedDocument).length;
   const lines = [`📋 *Dossier #${draft.number} · ${whatsappServiceName(draft.serviceId,draft.service.name)}*`,`${count} document${count===1?'':'s'} · ${view.pricing.directProcessing?'Traitement direct':view.pricing.requiresQuote?'Sur devis':euro(view.pricing.priceCents)}`,''];
   if(view.processing)return lines.concat('⏳ Lecture en cours. Le récapitulatif arrive dès la fin.').join('\n');
-  if(view.ownership.required){
-    if(view.ownership.registeredHolder&&view.ownership.registeredHolder!==view.ownership.former)lines.push('Sur la carte grise : '+whatsappText(view.ownership.registeredHolder));
-    if(view.ownership.professional)lines.push('Professionnel acquéreur (ADA) : '+whatsappText(view.ownership.professional));
-  }
+  if(view.ownership.required&&!view.ownership.confirmed)
+    lines.push(ownershipPrompt(view.ownership,draft.number,draft.version),'');
   if((draft.ocrState as {vehicleMismatch?:boolean}).vehicleMismatch)lines.push('⚠️ Pièce d’un autre véhicule refusée. Vérifiez la plaque. /reprendre pour continuer ce dossier.');
   if(view.missing.length&&!details){
     if(view.provider){
@@ -207,7 +208,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
     }
     }
     if(details&&view.missing.length)lines.push('',`À compléter : ${view.missing.slice(0,3).join(' · ')}${view.missing.length>3?'…':''}`);
-    if(!view.missing.length)lines.push('', await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
+    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
   }
   const summary = lines.join('\n');
   // Never truncate reviewable values and then permit a dossier to be submitted.
