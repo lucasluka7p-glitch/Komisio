@@ -1,3 +1,4 @@
+import {saleGivenNames} from '../sale-given-names';
 import {purchaseProfessional} from '../purchase-declaration';
 import {includedDocument} from '../document-matching';
 import {providerCanonicalKey,mergeProviderSources,providerVehicleIssues} from '../provider-sources';
@@ -108,6 +109,15 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
  const useDealer=dealer&&(!saved.ancienNom||comparableText(saved.ancienNom)===comparableText(dealer.name))&&(!saved.ancienType||saved.ancienType==='MORALE');
  const resolvedOverrides:Record<string,string>={...(useDealer?{ancienNom:dealer.name,ancienType:'MORALE',...(dealer.siret?{ancienSiret:dealer.siret}:{})}:{}),...saved};
  const service=await tx.service.findUnique({where:{id:draft.serviceId},select:{name:true}});
+ if(['carte-grise','carte-grise-sans-ct'].includes(draft.serviceId)&&(saved.nouveauType??values.buyerPersonType)!=='MORALE'&&!(draft.ocrState as {givenNamesEdited?:boolean}|null)?.givenNamesEdited){
+   const names=saleGivenNames({
+     buyerLastName:saved.nomNaissance??values.buyerLastName,
+     buyerFirstName:saved.prenoms??values.buyerFirstName,
+     buyerBirthDate:saved.dateNaissance??values.buyerBirthDate,
+     registration:saved.immatriculation??values.registration,vin:saved.vin??values.vin,
+   },files);
+   if(names)resolvedOverrides.prenoms=names;
+ }
  const prepared=preparePresidentSiv({...draft,serviceName:service?.name,fields:values},resolvedOverrides),geo=(draft.ocrState as {geography?:{sourceSignature?:string;issues?:string[]}})?.geography;
  prepared.issues.push(...providerVehicleIssues(files,resolvedOverrides.immatriculation||values.registration));
  if(prepared.unsupportedReason)prepared.issues.push(prepared.unsupportedReason);

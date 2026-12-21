@@ -339,16 +339,20 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
       const last = labelled(lines, nameLabels), first = labelled(lines, firstLabels), dates = labelled(lines, birthLabels), places = labelled(lines, placeLabels);
       // The buyer section of a Cerfa may put date and town on a single line.
       // Keep them separate so the postal town does not become a birthplace.
-      if(type==='sale'&&confidence>=65)for(const line of lines){
+      const saleNames:string[]=[];
+      if(type==='sale'&&confidence>=65)for(const [index,line] of lines.entries()){
         // A Cerfa usually prints « Je soussigné(e) » in front of one full
         // name, with no reliable split. Keep it as matching evidence only.
         const undersigned=line.match(/^je\s+soussign[ée](?:e|\(e\))?[ ,:=–-]+(.+)$/iu);
-        const fullname=undersigned?.[1]?.trim();
+        const standalone=/^je\s+soussign[ée](?:e|\(e\))?[ ,:=–-]*$/iu.test(line);
+        const fullname=(undersigned?.[1]||(standalone?lines[index+1]:''))
+          ?.replace(/[,;]+/g,' ').replace(/\s+/g,' ').trim();
         if(fullname&&personalName(fullname)&&/^[\p{L}'’–-]+(?: +[\p{L}'’–-]+){1,6}$/u.test(fullname)&&
-           !/\b(?:nom|prenom|usage|raison|sociale)\b/i.test(normalize(fullname)))putProvider('saleBuyerFullName',[fullname]);
+           !/\b(?:noms?|prenoms?|usage|raison|sociale|siret|adresse|personne|physique|morale|signature|sexe|naissance|commune|titulaire|proprietaire)\b/i.test(normalize(fullname)))saleNames.push(fullname);
         const born=line.match(/^n[ée](?:e|\(e\))?\s*le\s*[:=]?\s*(\d{1,2}[\/. -]\d{1,2}[\/. -]\d{4})\s+(?:[àa]\s*[:=]?\s+)(.+)$/iu);
         if(born&&isoDate(born[1])&&place(born[2])){dates.push(born[1]);places.push(born[2]);}
       }
+      if(saleNames.length)putProvider('saleBuyerFullName',saleNames);
       // French ID fronts often print the birthplace with a department code below a tiny label.
       if (!places.length && type === 'identity' && !lines.some(line => /^(?:ADRESSE|DOMICILE)\b/.test(normalize(line)))) places.push(...lines.filter(line => /^[\p{L}][\p{L}\s'’-]{1,100}\s*\((?:\d{2,3}|2[AB]|[A-Z]{2})\)$/u.test(line)));
       const fullNames = labelled(lines, [/^NOM(?:S)?(?: ET|,)? PRENOM(?:S)?\s*[:|=-]?\s*/]);
