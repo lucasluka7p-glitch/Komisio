@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: komisio
+    runtime: node
+    repo: https://github.com/lucasluka7p-glitch/Komisio
+    branch: production/komisio
+    region: frankfurt
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    previews:
+      generation: "off"
+    buildCommand: npm ci --include=dev && npm run build:render
+    startCommand: npm run start:render
+    healthCheckPath: /api/health
