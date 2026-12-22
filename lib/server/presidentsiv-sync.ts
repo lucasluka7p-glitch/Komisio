@@ -32,6 +32,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
  if(!claim)return {synced:0};
  const {connection,row}=claim;let api:PresidentSivClient|undefined;
  let feedbackImage:{id:string;storageKey:string;mime:string;bytes:number;shotId:string}|undefined,feedbackImageError:string|null=null;
+ let stage='download';
  const staged:{receipt:string;id:string;key:string;mime:string;size:number;digest:string}[]=[];let committed=false;
  try{
   api=new PresidentSivClient(decryptPresidentSiv(connection.tokenEncrypted,'token'),connection.cookiesEncrypted?decryptPresidentSiv(connection.cookiesEncrypted,'cookies'):undefined);
@@ -129,7 +130,8 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
        if(!fence)return false;
        const order=await tx.order.findFirst({where:{id:row.orderId,number:g.order,status:'PROCESSING'},select:{userId:true}});
        if(!order)return false;
-       const current=await tx.presidentSivSubmission.findFirst({where:{id:row.id,configVersion:connection.configVersion,version:row.version,externalReference:g.reference,orderId:row.orderId,reviewRequired:false},select:{id:true}});
+       stage='read';
+   const current=await tx.presidentSivSubmission.findFirst({where:{id:row.id,configVersion:connection.configVersion,version:row.version,externalReference:g.reference,orderId:row.orderId,reviewRequired:false},select:{id:true}});
        if(!current)return false;
        const marker=await tx.auditLog.createMany({data:[{id:auditId,action:'SIV24_PDF_TRANSPORT_PROOF',actorId:order.userId,targetId:row.id,details:{outcome:'started'}}],skipDuplicates:true});
        return marker.count===1;
@@ -177,11 +179,13 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    }
   }
   await serializable(async tx=>{
+   stage='read';
    const current=await tx.presidentSivSubmission.findUniqueOrThrow({where:{id:row.id}}),order=await tx.order.findUniqueOrThrow({where:{id:row.orderId},include:{user:true,walletReservation:true,originalDocument:true}});
    if(staged.length&&(current.reviewRequired||current.version!==row.version||current.orderId!==row.orderId||
       Object.keys(current.importedReceipts||{}).length))throw Error('Dossier modifié.');
    if(current.externalReference!==row.externalReference||current.configVersion!==connection.configVersion)throw Error('La référence du dossier a changé.');
    const docs={...(current.importedReceipts as Record<string,string>)};
+   stage='create_document';
    for(const file of staged){if(docs[file.receipt])throw Error('Un autre import a déjà enregistré le fichier.');await tx.document.create({data:{id:file.id,orderId:order.id,ownerId:order.userId,serviceId:order.serviceId,kind:'DELIVERABLE',fileName:`Dossier-${order.number}-${Object.keys(docs).length+1}.${file.mime==='application/pdf'?'pdf':file.mime==='image/png'?'png':'jpg'}`,mimeType:file.mime,bytes:file.size,storageKey:file.key,fieldKey:'supplier_receipt'}});docs[file.receipt]=file.id;}
    if(pilot){
     const rule=await tx.dossierRestriction.findUnique({where:{orderId:order.id}});
@@ -211,8 +215,11 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     else if(order.billingMode!=='DIRECT'&&!order.paidAt&&order.walletReservation?.status!=='RESERVED')localError='Financement à vérifier avant livraison.';
     else {try{assertOriginalDocumentReturned(order.originalDocument);}catch{localError='Retour du document original à confirmer avant clôture.';}}
     if(!localError){
+   stage='wallet';
      await captureOrderWallet(tx,order.id,order.userId);
+   stage='complete';
      await tx.order.update({where:{id:order.id},data:{status:'COMPLETED',deliveryLabel:'SIV24',events:{create:{status:'COMPLETED',actorId:order.userId,note:'✅ Accusé positif. Votre démarche est terminée. Téléchargez le justificatif ci-dessous.'}}}});
+   stage='publish';
      await publishOrderDeliverables(tx,order.id,Object.values(docs),order.userId);
     }
    }else if(snapshot.status==='COMPLETED'&&order.status==='COMPLETED'&&!current.reviewRequired&&!receiptTemporarilyUnavailable){await publishOrderDeliverables(tx,order.id,Object.values(docs),order.userId);}
@@ -223,6 +230,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     await tx.orderEvent.create({data:{orderId:order.id,status:order.status,actorId:order.userId,note:'Traitement en cours chez le fournisseur.'}});
     await queueCustomerNotification(tx,order.user,`📋 Dossier #${order.number} · En cours de traitement.`,undefined,undefined,undefined,order.id);
    }
+   stage='feedback';
    const nextFeedback=active&&isProviderFailure(snapshot.status)?await publishProviderFeedback(tx,{submissionId:row.id,previous:current.feedbackState,order,status:snapshot.status!,error:snapshot.error,image:feedbackImage}):isProviderFailure(snapshot.status)?feedbackState(current.feedbackState):{};
    const terminal=['COMPLETED','FAILED','REFUSED','CANCELLED'].includes(snapshot.status!);
    // "Terminé" is detected by the polling worker, not a supplier webhook. A single
@@ -231,13 +239,21 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    const firstCompletion=completed&&active&&!current.reviewRequired&&(statusChanged||!current.lastSyncedAt);
    const needsConfirmation=firstCompletion&&(!snapshot.receipts.length||receiptTemporarilyUnavailable);
    const syncDelay=feedbackImageError?120000:needsConfirmation?receiptConfirmationMs:receiptTemporarilyUnavailable?120000:unimported?2000:terminal?300000:30000;
+   stage='save';
    await tx.presidentSivSubmission.update({where:{id:row.id},data:{externalStatus:snapshot.status,externalError:snapshot.error,feedbackState:nextFeedback,lastSyncedAt:now,nextSyncAt:new Date(Date.now()+syncDelay),syncError:localError,importedReceipts:docs,version:{increment:1}}});
+   stage='audit';
    if(statusChanged||staged.length||feedbackImage)await tx.auditLog.create({data:{actorId:order.userId,action:'PRESIDENTSIV_SYNC',targetId:row.id,details:{externalStatus:snapshot.status,files:staged.length,feedbackImage:!!feedbackImage}}});
   });
   committed=true;
   if(isProviderFailure(snapshot.status)&&(row.externalStatus!==snapshot.status||row.externalError!==snapshot.error))await recordSignal({kind:providerFailureSignal(snapshot.error,snapshot.status!),ref:'order:'+row.orderId});
   return {synced:1,files:staged.length,feedbackImage:!!feedbackImage};
  }catch(error){
+  if(staged.length){
+   const code=(error as {code?:unknown})?.code;
+   const safeCode=typeof code==='string'&&/^P[0-9]{4}$/.test(code)?code:null;
+   const kind=error instanceof TypeError?'type':error instanceof ReferenceError?'reference':error instanceof Error&&error.message==='Dossier modifié.'?'modified':'other';
+   console.warn(JSON.stringify({event:'komisio_siv24_publish_failure',stage,kind,code:safeCode}));
+  }
   const message=error instanceof Error&&error.message==='Justificatif non confirmé.'?'PDF reçu, correspondance avec le véhicule à vérifier.':error instanceof Error&&/^(?:Autorisation fournisseur|Le fournisseur|Statut fournisseur|La référence|Un autre import)/.test(error.message)?error.message:'Synchronisation interrompue. Les données sont conservées ; nouvelle vérification programmée.';
   await db.presidentSivSubmission.update({where:{id:row.id},data:{syncError:message,nextSyncAt:new Date(Date.now()+120000)}});
   await recordSignal({kind:'provider_lookup_failed',ref:'order:'+row.orderId});
