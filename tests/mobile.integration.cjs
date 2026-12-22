@@ -3,12 +3,18 @@ const {webkit,devices}=require("playwright"),assert=require('node:assert/strict'
 (async()=>{
  const b=await webkit.launch(),p=await b.newPage({...devices['iPhone 13']});
  p.setDefaultTimeout(4500);
- const base='http://127.0.0.1:3712';
+ const base='http://127.0.0.1:'+(process.env.PORT||3712);
  const fields=[{key:'birthDate',type:'date',label:'Date de naissance',required:true}];
  const service={id:'test',category:'administratif',name:'Service fictif',priceCents:1000,description:'Fictif',fields,requiredDocuments:[],turnaround:'24h',active:true};
  const draft={id:'test',number:5,serviceId:service.id,version:1,fields:{},service,files:[],status:'OPEN'};
  const provider={fields:[{key:'dateNaissance',type:'date',value:'',label:'Date de naissance',required:true}]};
  const orders=['PROCESSING','ACTION_REQUIRED','COMPLETED'].map((status,i)=>({status,id:'o'+i,number:i+1,customerName:'Test',serviceName:service.name,serviceId:service.id,createdAt:new Date().toISOString(),priceCents:1000,events:[],fields:{}}));
+ const correction={...draft,id:'fix',replacesOrderId:'o1'};
+ const identity=[
+  {key:'prenoms',type:'text',value:'Léa',label:'Prénom(s)',required:true},
+  {key:'nomNaissance',type:'text',value:'TEST',label:'Nom de naissance'},
+  {key:'civilite',type:'select',value:'F',label:'Civilité',options:[{label:'Madame',value:'F'},{label:'Monsieur',value:'M'}]}
+ ];
  const writes=[],errors=[];
  p.on('pageerror',e=>errors.push(e.message));
  await p.route('**/*',async r=>{
@@ -16,6 +22,21 @@ const {webkit,devices}=require("playwright"),assert=require('node:assert/strict'
   if(target.origin!==base)return r.abort();
   if(!target.pathname.startsWith('/api/'))return r.continue();
   const req=r.request(),url=new URL(req.url()).pathname;
+  if(url==='/api/orders/o1/correction'){
+   assert.equal(req.method(),'POST');
+   return r.fulfill({json:{draft:correction}});
+  }
+  if(url==='/api/whatsapp/drafts/fix'){
+   if(req.method()==='PATCH'){
+    const data=req.postDataJSON();writes.push(data);
+    assert.equal(data.expectedVersion,correction.version);
+    if(data.action==='update'){
+     for(const field of identity)field.value=data.providerValues[field.key]??field.value;
+     correction.version++;
+    }
+   }
+   return r.fulfill({json:{draft:correction,provider:{fields:identity}}});
+  }
   if(req.method()!=='GET'){
    const data=req.postDataJSON();writes.push(data);
    if(data.pause){draft.version++;provider.fields[0].value=data.providerValues.dateNaissance}
@@ -39,14 +60,49 @@ const {webkit,devices}=require("playwright"),assert=require('node:assert/strict'
  assert.equal(await f.evaluate(e=>e.getBoundingClientRect().top+scrollY),top);assert(await f.evaluate(e=>document.activeElement===e));assert.equal(await f.inputValue(),'30111992');
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
  await p.goto(base+'/?view=orders');await p.getByText('À reprendre',{exact:true}).first().click();
- await p.getByLabel('Reprendre le dossier 2').click();await p.getByText('Corriger ce dossier').click();await p.locator('.response-form textarea').fill('Test');await p.keyboard.press('Escape');
- await p.getByLabel('Voir le dossier 1').click();await p.getByText('Ajouter un complément',{exact:true}).click();
+ const refresh=async()=>{
+  const response=p.waitForResponse(base+'/api/orders');
+  await p.evaluate(()=>window.dispatchEvent(new Event('komisio:refresh')));
+  await response;
+  await p.waitForTimeout(200);
+ };
+ const open=p.getByRole('button',{name:'Corriger et renvoyer'});
+ await p.getByLabel('Reprendre le dossier 2').tap();await open.first().waitFor();
+ await refresh();await refresh();
+ assert.equal(await open.count(),1);
+ await open.tap();
+ const first=p.getByLabel(/Prénom.s./);
+ await first.tap();await p.keyboard.press('End');await p.keyboard.type(' Marie');
+ await refresh();
+ assert.equal(await open.count(),0);
+ assert.equal(await first.count(),1);
+ assert(await first.evaluate(e=>document.activeElement===e));
+ await p.keyboard.type(' Rose');
+ assert.equal(await first.inputValue(),'Léa Marie Rose');
+ await p.getByLabel('Nom de naissance').fill('EXEMPLE');
+ await p.getByLabel('Civilité').selectOption('M');
+ await p.getByText('Enregistrer pour plus tard').tap();
+ await p.getByText(/Brouillon enregistré/).waitFor();
+ assert.deepEqual(writes.at(-1).providerValues,{prenoms:'Léa Marie Rose',nomNaissance:'EXEMPLE',civilite:'M'});
+ await p.keyboard.press('Escape');
+ await p.getByLabel('Reprendre le dossier 2').tap();await open.tap();
+ await first.waitFor();assert.equal(await first.inputValue(),'Léa Marie Rose');
+ await p.getByText('Vérifier le dossier',{exact:true}).tap();
+ await p.locator('.wa-summary').getByText('Léa Marie Rose').waitFor();
+ await p.locator('.consent input').check();
+ await p.getByText('Confirmer et renvoyer').tap();
+ await p.locator('.wa-summary').waitFor({state:'hidden'});
+ assert.deepEqual(writes.slice(1).map(w=>w.action),['update','update','geography','review','submit']);
+ await p.getByText('Tous',{exact:true}).first().click();
+ await p.getByLabel('Voir le dossier 1').click();await open.waitFor();
  await p.locator('.response-form textarea').fill('Complément fictif');await p.keyboard.press('Escape');
- await p.getByText('Tous',{exact:true}).click();await p.getByLabel('Voir le dossier 3').click();
+ await p.getByLabel('Voir le dossier 3').click();
+ await p.getByText(/informations sont verrouillées/).waitFor();
+ assert.equal(await open.count(),0);
  assert.equal(await p.locator('.response-form').count(),0);
  await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();await f.fill('29022000');await p.getByText('Mettre en pause dans cet onglet').click();
  await p.getByText('Reprendre',{exact:true}).first().click();await f.waitFor();assert.equal(await f.inputValue(),'29/02/2000');console.log('wizard pause OK');
- assert.deepEqual(errors,[]);assert.equal(writes.length,1);
- }catch(e){console.error(errors,e.message);process.exitCode=1}
+ assert.deepEqual(errors,[]);assert.equal(writes.length,6);
+ }catch(e){console.error(errors,e.stack);process.exitCode=1}
  finally{await b.close()}
 })()

@@ -2304,9 +2304,9 @@ function OrderDetail({
         <Status status={order.status} />
         <span>Créé le {dateFR(order.createdAt)}</span>
       </div>
-      {live&&<OrderCorrection key={order.id} order={order} services={services} notify={notify} onOpen={()=>setCorrection(true)} onDone={onCorrected}/>}
+      {live&&<OrderCorrection key={`correction-${order.id}`} order={order} services={services} notify={notify} onOpen={()=>setCorrection(true)} onDone={onCorrected}/>}
       <OrderQuote order={order} live={live} onUpdate={onUpdate} notify={notify} />
-      <OriginalDocumentPanel key={order.id} order={order} live={live} onUpdate={onUpdate} notify={notify} />
+      <OriginalDocumentPanel key={`documents-${order.id}`} order={order} live={live} onUpdate={onUpdate} notify={notify} />
       <div className="detail-grid">
         <div>
           <small>CLIENT FINAL</small>
