@@ -36,3 +36,9 @@ test('CPI WW ambigu ou sans numéro de série fiable',()=>{
  assert.equal(extractDocumentFields(page.replace('VF123','VF12O')).fields.vin,undefined);
  assert.equal(extractDocumentFields(page.replace('WW-123-AB','')).fields.registration,undefined);
 });
+test('CPI scanné avec colonnes et dates espacées',()=>{
+ const scan=page.replace('(C.1)','C.1 :').replace('15/12/2025','15 / 12 / 2025').replace('DATE DU CPI','Date du CPI').replace('MARTIN\n','MARTIN\t');
+ const result=extractDocumentFields(scan);
+ assert.equal(result.providerFields?.firstName,'LÉA MARIE');
+ assert.equal(result.providerFields?.certificateIssueDate,'2025-12-15');
+});

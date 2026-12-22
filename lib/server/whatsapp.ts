@@ -488,7 +488,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
   } else if (media && command) { await reply('Envoyez la pièce avant de confirmer le dossier. Utilisez /voir pour vérifier son contenu.'); return; }
   if (media) {
     let draft=await activeDraft(binding),preRead:Awaited<ReturnType<typeof analyzeWhatsAppFile>>|undefined;
-    let opened=false,stagedMediaKey:string|undefined,heldVehicle:DetectedVehicle|undefined;
+    let opened=false,provisional=false,stagedMediaKey:string|undefined,heldVehicle:DetectedVehicle|undefined;
     if(!draft&&!command&&message.type!=='video'){
       const service=await db.service.findFirst({where:{id:'carte-grise',active:true}});
       if(service){
@@ -498,13 +498,14 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
           const preliminary=await analyzeWhatsAppFile(null,service,media.bytes,media.mimeType,message.fileName||'',null,undefined,true);
           if(preliminary.fields.registration&&preliminary.fields.vin){
             const types=(preliminary.extraction as {documents?:{type?:string}[]}).documents||[];
-            if(types.some(d=>d.type==='vehicle_record'||d.type==='provisional_registration'||d.type==='purchase_declaration'))
+            provisional=types.length===1&&types[0].type==='provisional_registration';
+            if(types.some(d=>d.type==='vehicle_record'||d.type==='purchase_declaration'))
               heldVehicle={registration:preliminary.fields.registration,vin:preliminary.fields.vin};
           }
 
           // A photo alone is enough only when a reliable vehicle identifier and
           // an actual registration or sale document were recognised.
-          if(preliminary.detectedKeys.some(k=>k==='registration_certificate'||k==='sale_certificate')&&(preliminary.fields.registration||preliminary.fields.vin)){
+          if(provisional||(preliminary.detectedKeys.some(k=>k==='registration_certificate'||k==='sale_certificate')&&(preliminary.fields.registration||preliminary.fields.vin))){
             preRead=preliminary;
             if(!message.storageKey){
               stagedMediaKey=await storeFile(media.bytes);
@@ -529,7 +530,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       await reply('Je n’ai pas identifié la démarche avec certitude. Pour un changement de titulaire, envoyez la carte grise ou les pièces avec la légende du nouveau titulaire. Vous pouvez aussi taper /cg.');return;
     }
     if(draft.status!=='OPEN'){if(message.storageKey)await removeFile(message.storageKey).catch(()=>undefined);await reply('Dépôt déjà en cours. Patientez avant d’ajouter une autre pièce.');return;}
-    if(opened)await reply(`📁 Carte grise détectée · dossier #${draft.number}. Vérifiez la fiche avant l’envoi.`+depositLink(draft));
+    if(opened)await reply(`📁 ${provisional?'CPI WW détecté':'Carte grise détectée'} · dossier #${draft.number}. Vérifiez la fiche avant l’envoi.`+depositLink(draft));
     const hasCaption=!!caption&&(!command||command.command==='start');
     const receipt=await attachMessageFile(binding,job,message,undefined,opened?preRead:undefined,false);
     let intake:Awaited<ReturnType<typeof applyIntakeMessage>>|null=null;
@@ -689,9 +690,11 @@ export async function processWhatsAppJobs() {
   if (!whatsappConfigured()) return { configured: false, processed: 0 };
   const stale = new Date(Date.now() - 5 * 60000);
   await expireHeldPieces();
+  await db.whatsAppInbound.updateMany({where:{status:'OCR_READING',lockedAt:{lt:stale}},data:{status:'OCR_REPAIR',lockedAt:null}});
   await db.whatsAppInbound.updateMany({ where: { status: 'PROCESSING', lockedAt: { lt: stale } }, data: { status: 'PENDING', lockedAt: null } });
   await db.whatsAppBinding.updateMany({ where: { processingAt: { lt: stale } }, data: { processingAt: null } });
-  const candidates = await db.whatsAppInbound.findMany({ where: { status: 'PENDING', binding: { processingAt: null, bot: { enabled: true } } }, orderBy: [{ messageAt: 'asc' }, { createdAt: 'asc' }], take: 20 });
+  // Keep internal rereads outside the chat queue, including during rolling deploys.
+  const candidates = await db.whatsAppInbound.findMany({ where: { OR:[{status:'PENDING'},{status:'OCR_REPAIR',id:{startsWith:'ocr-repair:'}}], binding: { processingAt: null, bot: { enabled: true } } }, orderBy: [{ messageAt: 'asc' }, { createdAt: 'asc' }], take: 20 });
   for (const job of candidates) {
     const binding = await db.whatsAppBinding.findUnique({ where: { id: job.bindingId }, include: { user: true, bot: true } });
     if (!binding?.active || !binding.bot.enabled || binding.bot.archived || binding.user.disabled || !binding.user.accessReady || (binding.groupId && whatsappTransport() === 'CLOUD' && process.env.WHATSAPP_GROUPS_ENABLED !== 'true') || job.messageAt.getTime() + DAY < Date.now()) { if(job.id.startsWith('deposit:')){
@@ -703,7 +706,7 @@ export async function processWhatsAppJobs() {
     const claimed = await db.whatsAppBinding.updateMany({ where: { id: binding.id, processingAt: null, active: true }, data: { processingAt: lease } }); if (!claimed.count) continue;
     const started = Date.now(); let outcome = 'DONE';
     try {
-      const claim = await db.whatsAppInbound.updateMany({ where: { id: job.id, status: 'PENDING' }, data: { status: 'PROCESSING', lockedAt: new Date(), attempts: { increment: 1 } } }); if (!claim.count) continue;
+      const claim = await db.whatsAppInbound.updateMany({ where: { id: job.id, status: job.status }, data: { status: job.status==='OCR_REPAIR'?'OCR_READING':'PROCESSING', lockedAt: new Date(), attempts: { increment: 1 } } }); if (!claim.count) continue;
       // Internal OCR repairs never impersonate a chat message or trigger a submission.
       if(job.id.startsWith('ocr-repair:')){
         const {fileId,version}=job.payload as {fileId:string;version:number};

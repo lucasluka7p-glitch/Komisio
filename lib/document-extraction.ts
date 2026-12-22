@@ -201,15 +201,15 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     }
     put('registration',plates);
     put('vin',vins);
-    const header=page.split(/PERIODE DE VALIDITE|ATTRIBUE A/)[0];
-    const dates=header.match(/\b\d{2}\/\d{2}\/\d{4}\b/g)||[];
+    const header=tidy(page).split(/PERIODE DE VALIDITE|ATTRIBUE A|\(H\)/)[0];
+    const dates=header.replace(/ ?\/ ?/g,'/').match(/\b\d{2}\/\d{2}\/\d{4}\b/g)||[];
     if(dates.length===2&&/DATE DU CPI[\s\S]*DATE DE (?:1|PREMIERE)/.test(header)){
       putProvider('certificateIssueDate',[dates[0]],isoDate);
       put('firstRegistration',[dates[1]],isoDate);
     }
-    const block=text.split(/\(\s*C\s*\.\s*1\s*\)/i);
+    const block=text.split(/(?:\(\s*C\s*[.,]\s*1\s*\)|\bC[.,]1\b)\s*:?[ \t]*/i);
     if(block.length===2){
-      const rows=block[1].split(/\(\s*D\.1\s*\)/)[0].split(/\r?\n/).map(tidy).filter(Boolean);
+      const rows=block[1].split(/\(\s*D\.1\s*\)/)[0].split(/\r?\n|\t+/).map(tidy).filter(Boolean);
       const town=rows.findIndex(townReached);
       if(town===3&&personalName(rows[0])&&personalName(rows[1])&&/^\d+\s/.test(rows[2])){
         putProvider('lastName',[rows[0]],personalName);
