@@ -6,7 +6,7 @@ import { registrationPacket } from '../whatsapp-registration-packet';
 import {excludedDocument,includedDocument} from '../document-matching';
 import {depositLink} from './whatsapp-deposit-token';
 import {whatsappDeliveryFailure} from '../whatsapp-delivery';
-import {prepareWhatsAppCorrection,startCorrectionCancellation} from './whatsapp-correction';
+import {prepareWhatsAppCorrection} from './whatsapp-correction';
 import {automaticallySubmitWhatsAppDraft} from './whatsapp-automatic';
 import {automaticWhatsAppEnabled} from './workflow';
 import {whatsappAssistance} from '../whatsapp-guide';
@@ -29,13 +29,13 @@ import { OCR_VERSION, mergeOcrSuggestions, type OcrState } from '../document-pre
 import { fieldDefinition, documentDefinition } from './validation';
 import { queueAdmins } from './telegram';
 import { parseWhatsAppIntake, repairCompositeMessageFields } from '../whatsapp-intake';
-import { comparableText } from '../labelled-text';
+import { comparableText,textDate } from '../labelled-text';
 import { directProcessingEnabled } from './workflow';
 import { handleWhatsAppOrderCommand, walletReply, walletSummary } from './whatsapp-orders';
 import {enrichWhatsAppGeography,normalizedGeographyReply} from './whatsapp-geography';
 import {preparePresidentSiv} from '../presidentsiv';
 import {birthReference,departmentFromInput} from './french-geography';
-import { providerCanonicalKey,providerAnswers,providerMessageDefinitions,providerCanonicalText,expandProviderShortReply,parseProviderMessage, nextProviderField, providerFieldPrompt,providerCompletionPrompt } from './whatsapp-provider';
+import { providerReplyValue,providerCanonicalKey,providerAnswers,providerMessageDefinitions,providerCanonicalText,expandProviderShortReply,parseProviderMessage, nextProviderField, providerFieldPrompt,providerCompletionPrompt } from './whatsapp-provider';
 export { whatsappConfigured, whatsappTransport } from './whatsapp-transport';
 
 export type WhatsAppMessage = { botId?: string; id: string; sender: string; groupId: string | null; timestamp: number; type: 'text' | 'image' | 'document' | 'video'; text?: string; mediaId?: string; fileName?: string; storageKey?: string; mimeType?: string; bytes?: number };
@@ -150,6 +150,26 @@ async function applyIntakeMessage(draftId:string,userId:string,text:string,allow
   if(/^(?:ok(?:ay)?|merci(?: beaucoup)?|d['’]accord|c['’]est bon)[.!\s]*$/i.test(text.trim()))return {fields:{},count:0,ambiguousNames:false,recognised:true,ignored:true};
   const view=await getWhatsAppDraft(draftId,userId),draft=view.draft;
   const definitions=z.array(fieldDefinition).parse(draft.service.fields),current=draft.fields as Record<string,string>;
+  // The field chosen via /modifier is authoritative. Never split a list
+  // of given names into a presumed surname and given name.
+  if(allowPromptedValue&&view.provider&&draft.pendingFieldKey?.startsWith('edit:provider:')&&!/[\n=]/.test(text)){
+    const key=draft.pendingFieldKey.slice('edit:provider:'.length);
+    const field=view.provider.fields.find(f=>f.key===key);
+    if(field&&(!text.includes(':')||/^\d{1,2}:\d{2}$/.test(text.trim()))){
+      const clear=!field.required&&/^effacer$/i.test(text.trim());
+      let value=clear?'':field.type==='date'?textDate(text):providerReplyValue(field,text);
+      if(!clear&&!value)throw new HttpError(400,providerFieldPrompt(field));
+      if(value&&/lieunaissancedepartement$/i.test(key))value=await departmentFromInput(value)||value;
+      const updated={...view.provider.resolvedOverrides,[key]:value!};
+      const checked=preparePresidentSiv({...draft,fields:view.provider.sourceFields},updated);
+      const invalid=checked.issues.find(issue=>issue.startsWith(field.label+' :'));
+      if(invalid)throw new HttpError(400,invalid);
+      const alias=providerCanonicalKey(key);
+      const fields:Record<string,string>=alias&&definitions.some(f=>f.key===alias)?{[alias]:value!}:{};
+      await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields,providerValues:{[key]:value!}});
+      return {fields,count:1,ambiguousNames:false,recognised:true};
+    }
+  }
   const packet=['carte-grise','carte-grise-sans-ct'].includes(draft.serviceId)?registrationPacket(text):null;
   if(packet){
     // Parse the labelled people separately from each other and from the older
@@ -273,7 +293,7 @@ async function attachMessageFile(binding: WhatsAppBinding, job: WhatsAppInbound,
       const existing = current.fields as Record<string, string>;
       const merged = mergeOcrSuggestions(existing, current.ocrState as OcrState, differentBuyer(existing,safeFields)?Object.fromEntries(Object.entries(safeFields).filter(([k])=>!buyerKeys.includes(k))):safeFields, conflicts, extractionPriorities(extraction));
       await tx.whatsAppFile.create({ data: { draftId: draft.id, sourceMessageId: job.id, storageKey: key!, fileName: message.fileName || 'piece-' + job.id.slice(-8), mimeType: media.mimeType, bytes: media.bytes.length, sha256, fieldKey, detectedKeys, extraction, ocrStatus, warnings } });
-      await tx.whatsAppDraft.update({ where: { id: draft.id }, data: { fields: merged.fields, ocrState: merged.state, version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull, pendingDocumentKey: null } });
+      await tx.whatsAppDraft.update({ where: { id: draft.id }, data: { fields: merged.fields, ocrState: current.replacesOrderId?{...merged.state,correctionReady:true}:merged.state, version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull, pendingDocumentKey: null } });
     });
   } catch (error) { if (!await db.whatsAppFile.findUnique({ where: { sourceMessageId: job.id } })) await removeFile(key); throw error; }
   if(promptAfter)await nextPrompt(draft.id, draft.userId);
@@ -530,17 +550,21 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       roles);
     return;
   }
-  if(command?.command==='modifier'&&/^#?\d+(?:\s|$)/.test(command.argument)&&(/\s+\S/.test(command.argument)||!await activeDraft(binding))){
+  if(command?.command==='modifier'&&/^#?\d+(?:\s|$)/.test(command.argument)&&(command.argument.startsWith('#')||/\s+\S/.test(command.argument)||!await activeDraft(binding))){
     const match=/^#?(\d+)(?:\s+([\s\S]+))?$/.exec(command.argument)!;
     const number=Number(match[1]);if(!Number.isSafeInteger(number)||number<1||number>2147483647)throw new HttpError(400,'Indiquez un numéro de dossier valide.');
-    const replacement=await prepareWhatsAppCorrection(binding,number);
-    if(match[2]){
-      const correction=await applyIntakeMessage(replacement.id,binding.userId,match[2],false);
-      if(!correction.count){await reply(`Dossier #${replacement.number} préparé avec les pièces et informations conservées.\nEnvoyez la correction, par exemple Adresse : 10 rue des Essais 75001 Paris.\nL’ancien dossier n’a pas encore été annulé.`);return;}
-      await startCorrectionCancellation(replacement.id,binding.userId);
-      await reply(`✏️ Corrections enregistrées · dossier #${replacement.number}.\nLe bot vérifie l’annulation du #${match[1]} avant tout nouvel envoi.`);return;
+    const active=await activeDraft(binding);
+    if(active&&(!active.replacesOrderId||!await db.order.findFirst({where:{id:active.replacesOrderId,userId:binding.userId,number}}))){
+      await reply(`Le brouillon #${active.number} est ouvert. Terminez-le ou ouvrez le dossier #${number} dans Mes dossiers sur Komisio pour le corriger séparément.`);return;
     }
-    await reply(`✏️ Correction du dossier #${match[1]} · nouveau dossier #${replacement.number}.\nPièces et informations conservées. Envoyez les corrections en un message avec leurs libellés.\nExemple : Adresse : 10 rue des Essais 75001 Paris.\nL’ancien dossier sera retiré avant le remplacement.`);return;
+    const replacement=await prepareWhatsAppCorrection(binding,number);
+    const correction=match[2]?await applyIntakeMessage(replacement.id,binding.userId,match[2],false):null;
+    const message=correction?.count?'✅ Correction enregistrée.':correction?'Information non reconnue.':'Pièces et informations reprises.';
+    await reply(`✏️ Correction du #${number} · brouillon #${replacement.number}
+${message}
+Tapez modifier pour choisir un champ ou envoyez les corrections avec leurs libellés.
+Exemple : Prénoms : Alice Marie
+Tapez voir puis valider pour remplacer le dossier après refus ou retrait confirmé.`+depositLink(replacement));return;
   }
   if(command&&!media&&await handleWhatsAppOrderCommand(binding,job,command,reply))return;
   if (!command || ['confirmer', 'champ', 'nom', 'voir', 'reprendre', 'details', 'pieces', 'modifier', 'valider', 'annuler','confirm_roles'].includes(command.command)) {
@@ -579,19 +603,24 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       const text=lines.join('\n');await reply(text.length<=1500?text:'Consultez vos documents dans votre espace Komisio.');return;
     }
     if(command?.command==='modifier'){
-      if(await automaticWhatsAppEnabled())await db.whatsAppDraft.update({where:{id:draft.id},data:{ocrState:{...((draft.ocrState||{}) as Prisma.JsonObject),userEditing:true},version:{increment:1},autoCheckVersion:-1,reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
+      if(!draft.replacesOrderId&&await automaticWhatsAppEnabled())await db.whatsAppDraft.update({where:{id:draft.id},data:{ocrState:{...((draft.ocrState||{}) as Prisma.JsonObject),userEditing:true},version:{increment:1},autoCheckVersion:-1,reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
       const view=await getWhatsAppDraft(draft.id,binding.userId),baseFields=z.array(fieldDefinition).parse(view.draft.service.fields);
       const fields:{key:string;label:string;type:string;supplierKey?:string}[]=view.provider?view.provider.fields.map(f=>({key:providerCanonicalKey(f.key)||'provider:'+f.key,label:f.label,type:f.type,supplierKey:f.key})):baseFields;
       if(!command.argument){
         const text=['*Quelle information corriger ?*','',...fields.map((field,index)=>`${index+1}. ${whatsappFieldLabel(field.key,field.label)}`),'','Exemple : /modifier 1'].join('\n');
-        await reply(text.length<=1500?text:'Utilisez /modifier suivi du nom du champ à corriger.');return;
+        let part='',index=0;
+        for(const line of text.split('\n')){
+          if(part.length+line.length>1450){await reply(part,'fields-'+index++);part='';}
+          part+=(part?'\n':'')+line;
+        }
+        if(part)await reply(part,'fields-'+index);return;
       }
       const field=whatsappDefinition(command.argument,fields);
       if(!field)throw new HttpError(400,'Information introuvable. Utilisez /modifier pour choisir.');
       const supplierKey='supplierKey'in field?field.supplierKey as string:null;
-      await db.whatsAppDraft.update({where:{id:draft.id},data:{pendingFieldKey:supplierKey?'provider:'+supplierKey:'edit:'+field.key}});
+      await db.whatsAppDraft.update({where:{id:draft.id},data:{pendingFieldKey:supplierKey?'edit:provider:'+supplierKey:'edit:'+field.key}});
       const supplier=supplierKey?view.provider?.fields.find(f=>f.key===supplierKey):null;
-      await reply(supplier?providerFieldPrompt(supplier):`Indiquez la nouvelle valeur : ${whatsappFieldLabel(field.key,field.label)}${field.type==='date'?' (JJ/MM/AAAA)':''}.`);return;
+      await reply(supplier?providerFieldPrompt(supplier)+(supplier.required?'':' Tapez effacer pour vider ce champ.'):`Indiquez la nouvelle valeur : ${whatsappFieldLabel(field.key,field.label)}${field.type==='date'?' (JJ/MM/AAAA)':''}.`);return;
     }
     if(command?.command==='confirm_roles'){
       if(command.argument!==draft.number+'-'+draft.version){
@@ -622,7 +651,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
       intakeCount=intake.count;intakeAmbiguous=intake.ambiguousNames;
       if('registration'in intake.fields||'vin'in intake.fields)await linkMatchingHeldPieces(binding,draft.id);
       if(opened){await reply(`📁 Carte grise détectée · dossier #${draft.number}. Ajoutez les pièces et vérifiez la fiche avant l’envoi.`+depositLink(draft));return;}
-      if(intakeCount&&draft.replacesOrderId)await startCorrectionCancellation(draft.id,binding.userId);
+
       if(!intakeCount&&!intakeAmbiguous&&!intake.recognised){await reply('Je n’ai pas pu identifier cette information.\nEnvoyez la valeur demandée ou voir pour reprendre le dossier.');return;}
 
     }
@@ -639,7 +668,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     const prompt = await nextPrompt(draft.id, binding.userId);
     const completed=await getWhatsAppDraft(draft.id,binding.userId);
     if(!completed.missing.length&&!completed.processing&&(!completed.ownership.required||completed.ownership.confirmed)){
-      if(await automaticWhatsAppEnabled())return;
+      if(!draft.replacesOrderId&&await automaticWhatsAppEnabled())return;
       const summary=await whatsappDraftSummary(draft.id,binding.userId,false,completed);
       await editWhatsAppDraft(draft.id,binding.userId,false,{action:'review',expectedVersion:completed.draft.version,expectedBillingMode:completed.pricing.directProcessing?'DIRECT':'PREPAID'});
       await reply(summary);return;

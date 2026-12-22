@@ -1,3 +1,6 @@
+import {retryFundedOrder} from './funded-correction';
+import {correctionSource} from './correction-policy';
+import {requestProviderCancellation} from './provider-cancellation';
 import {ownershipPrompt,sameHolder} from '../ownership-review';
 import {recordSignal} from './operations-signals';
 import {enrichWhatsAppVehicle} from './provider-lookup';
@@ -36,7 +39,8 @@ export async function getWhatsAppDraft(id: string, userId?: string) {
   const [user, rule] = await Promise.all([db.user.findUniqueOrThrow({ where: { id: draft.userId } }), db.clientServicePrice.findUnique({ where: { userId_serviceId: { userId: draft.userId, serviceId: draft.serviceId } } })]);
   const directProcessing=await directProcessingEnabled();
   const resolved = resolvePrice(draft.service, user, rule as PriceRule | null);
-  const pricing={...resolved,...(directProcessing?{priceCents:0,requiresQuote:false}:{}),directProcessing};
+  const fundedOrderNumber=(draft.ocrState as {fundedOrderNumber?:number}).fundedOrderNumber;
+  const pricing={...resolved,fundedOrderNumber,...(directProcessing?{priceCents:0,requiresQuote:false}:{}),directProcessing};
   const fields = z.array(fieldDefinition).parse(draft.service.fields);
   const definitions = z.array(documentDefinition).parse(draft.service.requiredDocuments);
   const values = draft.fields as Record<string, string>;
@@ -51,8 +55,11 @@ export async function getWhatsAppDraft(id: string, userId?: string) {
 
   const missing = provider?[]:fields.filter(field => field.required && !values[field.key]?.trim()).map(field => whatsappFieldLabel(field.key,field.label));
   if((draft.ocrState as {vehicleMismatch?:boolean}).vehicleMismatch)missing.unshift('Une pièce concernait un autre véhicule. Vérifiez le dossier puis tapez /reprendre sur WhatsApp pour continuer ce dossier.');
-  if(draft.replacesOrderId&&(draft.ocrState as {correctionReady?:boolean}).correctionReady!==true)missing.push('Corrections à préciser pour le remplacement.');
-  if(draft.replacesOrderId){const previous=await db.order.findUnique({where:{id:draft.replacesOrderId},select:{number:true,status:true}});if(previous&&previous.status!=='CANCELLED')missing.push(`Annulation du dossier #${previous.number} en cours avant remplacement.`);}
+  if(draft.replacesOrderId&&draft.status==='OPEN'){
+    try{await correctionSource(db,draft.replacesOrderId,draft.userId);}
+    catch(error){if(error instanceof HttpError)missing.push(error.message);else throw error;}
+    if(!(draft.ocrState as {correctionReady?:boolean}).correctionReady)missing.push('Modifiez au moins une information ou une pièce avant le renvoi.');
+  }
   const processing = await db.whatsAppInbound.count({ where: { bindingId: draft.bindingId, status: { in: ['PENDING', 'PROCESSING'] }, OR: ['image', 'document', 'video'].map(type => ({ payload: { path: ['type'], equals: type } })) } });
   if (processing) missing.unshift(`Lecture automatique en cours : ${processing} pièce(s).`);
   if (!provider && !usesStructuredCustomer(draft.serviceId) && draft.customerName.trim().length < 2) missing.push('Nom du client final');
@@ -79,11 +86,15 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
     changed(oldFields,action.fields)||changed(previousAnswers,action.providerValues||{}):false;
   await serializable(async tx => {
     const draft = await tx.whatsAppDraft.findUniqueOrThrow({ where: { id } }); assertEditable(draft, action.expectedVersion);
+    if(draft.replacesOrderId&&action.action!=='cancel'){
+      await correctionSource(tx,draft.replacesOrderId,draft.userId);
+      if(action.action==='review'&&view.missing.length)throw new HttpError(409,view.missing.join(' · '));
+    }
     if(view.ownership.required&&(action.action==='confirm_roles'||action.action==='review')&&sameHolder(view.ownership.former,view.ownership.next))
       throw new HttpError(409,'Les deux titulaires semblent identiques. Vérifiez les noms avant de confirmer.');
     if(action.action==='provider'){
       const allowed=presidentSivOverrideKeys(draft.serviceId);if(Object.keys(action.values).some(k=>!allowed.includes(k)))throw new HttpError(400,'Champ fournisseur inconnu.');
-      const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},...(action.values.prenoms!==undefined?{givenNamesEdited:true}:{}),userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
+      const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},...(draft.replacesOrderId&&Object.keys(action.values).some(k=>action.values[k]!==previousAnswers[k])?{correctionReady:true}:{}),...(action.values.prenoms!==undefined?{givenNamesEdited:true}:{}),userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
     }else if(action.action==='confirm_roles'){
       if(view.processing)throw new HttpError(409,'Attendez la fin de la lecture des pièces pour confirmer les rôles.');
       if(!view.ownership.required||!view.ownership.former||!view.ownership.next)throw new HttpError(400,'Renseignez l’ancien et le nouveau titulaire avant de confirmer l’ordre.');
@@ -127,12 +138,17 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       if(action.providerValues?.prenoms!==undefined){
         // The bot also prompts for missing names during initial intake.
         const existingNames=view.provider?.fields.find(field=>field.key==='prenoms')?.value;
-        if(!action.replaceBuyer&&existingNames&&draft.pendingFieldKey==='provider:prenoms')state.givenNamesEdited=true;
+        if(!action.replaceBuyer&&existingNames&&(draft.replacesOrderId||draft.pendingFieldKey==='edit:provider:prenoms'))state.givenNamesEdited=true;
       }
+      const displayed=Object.fromEntries((view.provider?.fields||[]).map(field=>[field.key,field.value]));
+      const correctedDraft=draft.replacesOrderId&&(filesChanged||
+        action.customerName!==undefined&&action.customerName!==draft.customerName||
+        Object.entries(action.fields).some(([k,v])=>v!==(oldFields[k]||''))||
+        Object.entries(action.providerValues||{}).some(([k,v])=>v!==(displayed[k]||'')));
       const automatic = { ...state.automatic }; for (const key of Object.keys(action.fields)) delete automatic[key];
       const conflicts = (state.conflicts || []).filter(key => !(key in action.fields));
       const priorities = { ...state.priorities }; for (const key of Object.keys(action.fields)) delete priorities[key];
-      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...state, automatic, priorities, conflicts,...(action.pause?{webDepositReviewRequired:true}:{}),...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
+      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...state, automatic, priorities, conflicts,...(correctedDraft?{correctionReady:true}:{}),...(action.pause?{webDepositReviewRequired:true}:{}),...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
     }
     await tx.auditLog.create({ data: { actorId, action: `WHATSAPP_DRAFT_${action.action.toUpperCase()}`, targetId: id, details: { version: draft.version, ...(viaDossierLink?{access:"DOSSIER_LINK"}:{}) } } });
   });
@@ -142,6 +158,7 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
 export async function submitWhatsAppDraft(id: string, version: number, actorId: string, admin = false, automatic = false, viaDossierLink = false) {
   if(automatic&&!await automaticWhatsAppEnabled())throw new HttpError(409,'Le dépôt automatique a été désactivé. Le dossier est conservé.');
   const view = await getWhatsAppDraft(id, admin ? undefined : actorId);
+  if(view.draft.status==='SUBMITTED'&&view.draft.orderId&&view.pricing.fundedOrderNumber)return {...view,orderId:view.draft.orderId};
   const prior = await db.order.findUnique({ where: { userId_idempotencyKey: { userId: view.draft.userId, idempotencyKey: view.draft.submitKey } } });
   if (prior) { await db.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: prior.id } }); return { ...(await getWhatsAppDraft(id, admin ? undefined : actorId)), orderId: prior.id }; }
   if (view.draft.status === 'SUBMITTING' && view.draft.updatedAt.getTime() < Date.now() - 5 * 60000) await db.whatsAppDraft.updateMany({ where: { id, status: 'SUBMITTING', version }, data: { status: 'OPEN' } });
@@ -150,9 +167,22 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
   if (view.draft.reviewedVersion !== version || !view.draft.reviewSnapshot) throw new HttpError(409, 'Consultez /voir puis confirmez /valider après avoir vérifié chaque donnée.');
   if(view.ownership.required&&!view.ownership.confirmed)throw new HttpError(409,'Confirmez l’ordre des titulaires avant l’envoi.');
   if (view.missing.length) throw new HttpError(400, `À compléter : ${view.missing.join(' ; ')}`);
+  if(current.replacesOrderId){
+    if(automatic)throw new HttpError(409,'Confirmez le renvoi après vérification.');
+    const {state}=await correctionSource(db,current.replacesOrderId,current.userId);
+    if(state==='pending'&&view.pricing.fundedOrderNumber)throw new HttpError(409,'Règlement conservé. Attendez la confirmation du refus avant de renvoyer ce dossier.');
+    if(state==='pending'){
+      const cancellation=await requestProviderCancellation(current.replacesOrderId,current.userId,actorId);
+      if(cancellation.status!=='CONFIRMED')throw new HttpError(409,cancellation.text+' Corrections conservées. Après confirmation du retrait, vérifiez puis validez à nouveau.');
+    }
+  }
   const claimed = await db.whatsAppDraft.updateMany({ where: { id, status: 'OPEN', version, reviewedVersion: version }, data: { status: 'SUBMITTING' } });
   if (!claimed.count) throw new HttpError(409, 'Dépôt déjà en cours. Consultez son état avant de réessayer.');
   try {
+    if(current.replacesOrderId&&view.pricing.fundedOrderNumber){
+      const orderId=await serializable(tx=>retryFundedOrder(tx,id,version));
+      return {...await getWhatsAppDraft(id,admin?undefined:actorId),orderId};
+    }
     const documents = await serializable(async tx => {
       const files = await tx.whatsAppFile.findMany({ where: { draftId: id } });
       const ids: string[] = [];
@@ -180,7 +210,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
   const definitions = z.array(fieldDefinition).parse(draft.service.fields);
   const values = draft.fields as Record<string, string>;
   const count=draft.files.filter(includedDocument).length;
-  const lines = [`📋 *Dossier #${draft.number} · ${whatsappServiceName(draft.serviceId,draft.service.name)}*`,`${count} document${count===1?'':'s'} · ${view.pricing.directProcessing?'Traitement direct':view.pricing.requiresQuote?'Sur devis':euro(view.pricing.priceCents)}`,''];
+  const lines = [`📋 *Dossier #${draft.number} · ${whatsappServiceName(draft.serviceId,draft.service.name)}*`,`${count} document${count===1?'':'s'} · ${view.pricing.fundedOrderNumber?'Règlement conservé':view.pricing.directProcessing?'Traitement direct':view.pricing.requiresQuote?'Sur devis':euro(view.pricing.priceCents)}`,''];
   if(view.processing)return lines.concat('⏳ Lecture en cours. Le récapitulatif arrive dès la fin.').join('\n');
   if(view.ownership.required&&!view.ownership.confirmed)
     lines.push(ownershipPrompt(view.ownership,draft.number,draft.version),'');
@@ -188,7 +218,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
   if(view.missing.length&&!details){
     if(view.provider){
       lines.push(...compactProviderReview(view.provider.fields).map(whatsappText));
-      lines.push('', 'Compléments nécessaires · détails pour tout voir.');
+      lines.push('', ...(draft.replacesOrderId?view.missing.slice(0,3):[]),'Compléments nécessaires · détails pour tout voir.');
     }
     else{lines.push('*À compléter*',...view.missing.slice(0,3).map(label=>'• '+label));
     if(view.missing.length>3)lines.push(`+ ${view.missing.length-3} autre${view.missing.length-3===1?'':'s'} élément${view.missing.length-3===1?'':'s'} · /details`);}
@@ -213,8 +243,10 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
     }
     }
     if(details&&view.missing.length)lines.push('',`À compléter : ${view.missing.slice(0,3).join(' · ')}${view.missing.length>3?'…':''}`);
-    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
+    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', !draft.replacesOrderId&&await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.fundedOrderNumber||view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
   }
+  if(view.pricing.fundedOrderNumber)lines.push('Renvoi du dossier #'+view.pricing.fundedOrderNumber+' sans nouveau débit.');
+  else if(draft.replacesOrderId)lines.push('Correction · Le renvoi remplace le dossier précédent après son refus ou son retrait confirmé.');
   const summary = lines.join('\n');
   // Never truncate reviewable values and then permit a dossier to be submitted.
   if (summary.length > (view.provider?3400:1500)) throw new HttpError(400, 'Dossier trop détaillé pour WhatsApp. Vérifiez-le dans votre espace Komisio.');

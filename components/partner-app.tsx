@@ -14,6 +14,7 @@ import {rebuildOcrSuggestions} from '@/lib/document-prefill';
 import {mergeProviderSources,providerVehicleIssues} from '@/lib/provider-sources';
 import {preparePresidentSiv} from '@/lib/presidentsiv';
 import './web-results.css';
+import {OrderCorrection} from "./order-correction";
 import { WhatsAppDrafts } from "./whatsapp-drafts";
 import { validateWhatsAppSupportUrl } from "@/lib/whatsapp-public";
 import { OriginalDocumentPanel } from "./original-document";
@@ -910,6 +911,7 @@ export default function PartnerApp({
               </section>
             ) : (
               <AdminPanel
+                onCorrected={()=>void loadLiveSession().catch(error=>notify(error.message,true))}
                 services={services}
                 orders={orders}
                 balance={balance}
@@ -1471,6 +1473,8 @@ export default function PartnerApp({
       {selectedOrder && (
         <OrderDetail
           order={selectedOrder}
+          services={services}
+          onCorrected={()=>{setSelectedOrder(null);void loadLiveSession().catch(error=>notify(error.message,true));}}
           cryptoEnabled={!live || cryptoEnabled}
           live={live}
           onClose={() => setSelectedOrder(null)}
@@ -2192,7 +2196,7 @@ function OrderWizard({
   );
 }
 function OrderDetail({
-  order,
+  services,onCorrected,order,
   live,
   cryptoEnabled = true,
   onClose,
@@ -2202,6 +2206,8 @@ function OrderDetail({
   onWalletPay,
   balance,
 }: {
+  services:Service[];
+  onCorrected:()=>void;
   order: Order;
   live: boolean;
   cryptoEnabled?: boolean;
@@ -2212,6 +2218,7 @@ function OrderDetail({
   onWalletPay: (o: Order) => Promise<void>;
   balance: number;
 }) {
+  const [correction,setCorrection]=useState(false);
   const [response, setResponse] = useState(""),
     [docKey, setDocKey] = useState(
       order.documentDefinitions?.[0]?.key || "complement",
@@ -2297,8 +2304,7 @@ function OrderDetail({
         <Status status={order.status} />
         <span>Créé le {dateFR(order.createdAt)}</span>
       </div>
-      {(order.status==="ACTION_REQUIRED"||order.status==="PROCESSING")&&<button type="button" className="button button-primary" onClick={e=>e.currentTarget.closest(".modal")?.querySelector<HTMLFormElement>(".response-form")?.scrollIntoView({block:"start"})}>{order.status==="PROCESSING"?"Ajouter un complément":"Corriger ce dossier"}</button>}
-      {order.status==="PROCESSING"&&<p className="muted">Dossier en traitement. Suivez son avancement ici sans effectuer un second dépôt.</p>}
+      {live&&<OrderCorrection key={order.id} order={order} services={services} notify={notify} onOpen={()=>setCorrection(true)} onDone={onCorrected}/>}
       <OrderQuote order={order} live={live} onUpdate={onUpdate} notify={notify} />
       <OriginalDocumentPanel key={order.id} order={order} live={live} onUpdate={onUpdate} notify={notify} />
       <div className="detail-grid">
@@ -2391,7 +2397,7 @@ function OrderDetail({
           ))}</div>
         </div>
       )}
-      {(order.status === "ACTION_REQUIRED"||order.status==="PROCESSING") && (
+      {!correction&&(order.status === "ACTION_REQUIRED"||order.status==="PROCESSING") && (
         <form onSubmit={reply} className="response-form">
           <h3>Compléter mon dossier</h3>
           <p>Indiquez les informations à corriger. L’équipe les vérifiera sur ce dossier. Toute pièce jointe est transmise dès sa sélection.</p>

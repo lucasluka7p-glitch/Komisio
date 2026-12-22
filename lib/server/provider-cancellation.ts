@@ -21,6 +21,7 @@ export async function requestProviderCancellation(orderId:string,userId:string,a
  return serializable(async tx=>{
   const order=await tx.order.findFirst({where:{id:orderId,userId},include:{presidentSivSubmissions:{orderBy:{createdAt:'desc'},take:1},providerCancellation:true}});
   if(!order)throw new HttpError(404,'Dossier introuvable sur votre compte.');
+  if(order.presidentSivSubmissions[0]?.externalStatus==='COMPLETED'||await tx.document.count({where:{orderId,kind:'DELIVERABLE'}}))throw new HttpError(409,'Justificatif reçu ou traitement terminé.');
   if(order.status==='CANCELLED')return {status:'CONFIRMED',text:`✅ Dossier #${order.number} déjà annulé.`};
   if(order.status==='COMPLETED')return {status:'REFUSED',text:`Dossier #${order.number} déjà terminé. L’annulation n’est plus possible.`};
   if(order.billingMode!=='DIRECT')throw new HttpError(409,'Le règlement de ce dossier nécessite une vérification avant annulation. Contactez le support.');
@@ -39,7 +40,7 @@ async function refuseCancellation(id:string,reason:string){
   const action=await tx.providerCancellation.findUniqueOrThrow({where:{id},include:{order:{include:{user:true}}}});
   if(['CONFIRMED','REFUSED'].includes(action.status))return;
   await tx.providerCancellation.update({where:{id},data:{status:'REFUSED',lockedAt:null,error:reason,nextCheckAt:null}});
-  await tx.whatsAppDraft.updateMany({where:{replacesOrderId:action.orderId,status:'OPEN'},data:{status:'CANCELLED',version:{increment:1}}});
+  // Preserve the draft. A later definitive refusal can still allow a corrected submission.
   await queueCustomerNotification(tx,action.order.user,`⚠️ Dossier #${action.order.number} · ${reason}\nAucun dossier de remplacement n’a été envoyé.`,undefined,undefined,undefined,action.orderId);
  });
 }

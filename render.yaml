@@ -7,7 +7,7 @@ services:
     region: frankfurt
     plan: 0.5c-512mb
     numInstances: 1
-    autoDeployTrigger: "off"
+    autoDeployTrigger: "commit"
     previews:
       generation: "off"
     buildCommand: npm ci --include=dev && npm run build:render
