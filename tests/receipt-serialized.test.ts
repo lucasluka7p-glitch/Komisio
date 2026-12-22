@@ -74,3 +74,16 @@ test('une reprise ciblée ne débloque ni les autres dossiers ni une autre confi
   {receiptRecovery:{...form.receiptRecovery,expiresAt:999}}])assert.ok(!allowed({...form,...change}));
  for(const change of [{id:'other'},{configVersion:2},{externalReference:'SIV24-B'}])assert.ok(!allowed(form,{...row,...change}));
 });
+
+test('AECT : nom d’usage composé déclaré ou nom de naissance, avec tous les prénoms',()=>{
+ const data={typeDocumentSortie:'AECT',vehicule:{immatriculation:'AB-123-CD'},
+  cotitulaire:{typePersonne:'absent'},nouveauTitulaire:{typePersonne:'PHYSIQUE',
+   identite:{nomNaissance:'FRANÇAIS',nomUsage:'DUPONT-LEROY',prenoms:'Éva Louise'}}};
+ const check=(name:string,first='EVA LOUISE')=>verifyReceiptText(
+  'Changement de titulaire AB-123-CD Nom : '+name+' Prénom : '+first,'SIV24-TEST',data,true);
+ check('FRANCAIS');
+ check('DUPONT LEROY');
+ assert.throws(()=>check('DUPONT'));
+ assert.throws(()=>check('LEROY'));
+ assert.throws(()=>check('DUPONT LEROY','EVA'));
+});

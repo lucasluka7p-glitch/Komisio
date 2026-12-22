@@ -24,25 +24,36 @@ function identifiers(payload:unknown) {
 function holderEvidence(content:string,payload:unknown){
  const data=payload as {typeDocumentSortie?:string;ancienTitulaire?:{nomOuRaisonSociale?:string};
   cotitulaire?:{typePersonne?:string};nouveauTitulaire?:{
-  typePersonne?:string;identite?:{nomNaissance?:string;prenoms?:string};
+  typePersonne?:string;identite?:{nomNaissance?:string;nomUsage?:string;prenoms?:string;dateNaissance?:string};
  }};
  const holder=data?.nouveauTitulaire;
  if(data?.typeDocumentSortie!=='AECT'||holder?.typePersonne!=='PHYSIQUE')return null;
  const words=(s:unknown)=>typeof s==='string'?s.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim():'';
  const page=' '+words(content)+' ';
  const has=(s:string)=>!!s&&page.includes(' '+s+' ');
- const last=words(holder.identite?.nomNaissance),first=words(holder.identite?.prenoms);
+ const birth=words(holder.identite?.nomNaissance),usage=words(holder.identite?.nomUsage);
+ const first=words(holder.identite?.prenoms);
  const aect=has('CHANGEMENT DE TITULAIRE');
- const adjacent=has(last+' '+first)||has(first+' '+last);
- // On official acknowledgements the fields can be in separate columns.
- // Require an unambiguous single buyer and reject tokens shared with the seller.
  const seller=' '+words(data.ancienTitulaire?.nomOuRaisonSociale)+' ';
  const unique=(s:string)=>has(s)&&page.indexOf(' '+s+' ')===page.lastIndexOf(' '+s+' ')&&!seller.includes(' '+s+' ');
- const separate=aect&&data.cotitulaire?.typePersonne==='absent'&&last!==first&&
-  last.length>=3&&first.length>=3&&unique(last)&&unique(first);
- const labelled=has(last+' PRENOM '+first)||has(last+' PRENOMS '+first)||has(first+' NOM '+last);
- const fullName=last.length>=2&&first.length>=2&&(adjacent||aect&&labelled||separate);
- return {fullName,aect,adjacent,labelled,separate};
+ // Compare each declared surname in full. Never infer a surname by splitting
+ // the usage name, or combine a partial match with the seller's identity.
+ const matches=(last:string)=>{
+  if(last.length<2||first.length<2)return false;
+  if(has(last+' '+first)||has(first+' '+last))return true;
+  if(!aect)return false;
+  if(has(last+' PRENOM '+first)||has(last+' PRENOMS '+first)||has(first+' NOM '+last))return true;
+  return data.cotitulaire?.typePersonne==='absent'&&last!==first&&
+   last.length>=3&&first.length>=3&&unique(last)&&unique(first);
+ };
+ const fullName=matches(birth)||(aect&&matches(usage));
+ const date=holder.identite?.dateNaissance||'';
+ const dob=/^\d{4}-\d{2}-\d{2}$/.test(date)&&has(date.split('-').reverse().join(' '));
+ return {fullName,aect,birth:has(birth),usage:has(usage),first:has(first),dob,
+  birthParts:birth.split(' ').every(has),usageParts:usage.split(' ').every(has),
+  splitBirth:!!birth&&page.includes(' '+birth.split('').join(' ')+' '),
+  replacement:content.includes('�'),firstUnique:unique(first),birthUnique:unique(birth)};
+
 }
 
 // Require a single legible document, an exact supplier identity and independent
