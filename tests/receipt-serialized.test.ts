@@ -11,3 +11,12 @@ test('une route sérialisée doit désigner exactement le formulaire et le dossi
  assert.deepEqual(ids([valid.replace(form,'other'),valid.replace('fixture','other'),valid+'#fragment','https://invalid.test'+valid]),[]);
  assert.equal(ids([valid,path+'f2?download=1']).length,2);
 });
+
+import {receiptPortalMode} from '../lib/presidentsiv-portal';
+test('la reprise du portail ne publie pas les anciens dossiers',()=>{
+ assert.equal(receiptPortalMode('from:72',71),'off');
+ assert.equal(receiptPortalMode('from:72',72),'on');
+ assert.equal(receiptPortalMode('from:72',73),'on');
+ for(const mode of ['off','from:','from:0','from:1x'])assert.equal(receiptPortalMode(mode,72),'off');
+ assert.equal(receiptPortalMode('shadow',72),'shadow');
+});

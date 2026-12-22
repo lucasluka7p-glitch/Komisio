@@ -1,6 +1,6 @@
 import {assertReceipt} from './verified-receipt';
 import {parseDetailShapeArm,type DetailShape} from './presidentsiv-detail-shape';
-import type {PortalProbeReason as DetailShapeProbeReason} from '../presidentsiv-portal';
+import {receiptPortalMode,type PortalProbeReason as DetailShapeProbeReason} from '../presidentsiv-portal';
 import {recordSignal} from './operations-signals';
 import {providerFailureSignal} from '../operations-signals';
 import {feedbackState,isProviderFailure,providerFeedbackKey,providerFailureNote} from '../provider-feedback';
@@ -45,14 +45,17 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
   if(snapshot.demarcheType&&snapshot.demarcheType!==row.demarcheType)throw Error('La référence fournisseur ne correspond pas à la démarche. Vérification manuelle nécessaire.');
   const imported=(row.importedReceipts&&typeof row.importedReceipts==='object'&&!Array.isArray(row.importedReceipts)?row.importedReceipts:{}) as Record<string,string>;
   let fromPortal=false,receiptTemporarilyUnavailable=false;
-  const portalMode=pilot?'on':process.env.KOMISIO_SIV24_PORTAL_RECEIPTS??'on';
+  const mode=process.env.KOMISIO_SIV24_PORTAL_RECEIPTS;
+  const scoped=mode?.startsWith('from:')&&snapshot.status==='COMPLETED'&&!snapshot.receipts.length
+   ?await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true}}):null;
+  const portalMode=pilot?'on':receiptPortalMode(mode,scoped?.number??0);
   if(snapshot.status==='COMPLETED'&&(row.reviewRequired||snapshot.receipts.length>1||
     Object.keys(imported).length&&snapshot.receipts.some(id=>!Object.hasOwn(imported,id))))throw Error('Justificatif ambigu.');
   if(snapshot.status==='COMPLETED'&&Object.keys(imported).length&&!snapshot.receipts.length)
    snapshot.receipts=Object.keys(imported);
   // Exact diagnostic only: off by default, does not re-use IDs or modify notification/document state.
   // Never run alongside a normal portal read; keep its global mode explicitly off.
-  if((portalMode===undefined||portalMode===''||portalMode==='off')&&
+  if((mode===''||mode==='off')&&
      (process.env.KOMISIO_SIV24_HISTORY_SHADOW===undefined||process.env.KOMISIO_SIV24_HISTORY_SHADOW===''||process.env.KOMISIO_SIV24_HISTORY_SHADOW==='off')&&
      (process.env.KOMISIO_SIV24_PDF_PROOF===undefined||process.env.KOMISIO_SIV24_PDF_PROOF===''||process.env.KOMISIO_SIV24_PDF_PROOF==='off')&&
      snapshot.status==='COMPLETED'&&
@@ -86,11 +89,12 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    let ids:string[]=[],reason='transport_error';
    try{ids=await api.receiptIdsFromPortal(row.externalReference!,v=>{reason=v;});}
    catch{/* Keep routine supplier polling and do not treat a portal outage as a missing job. */}
-   console.info(JSON.stringify({event:'komisio_siv24_portal_receipts',count:ids.length,shadow:portalMode==='shadow',...(portalMode==='shadow'?{reason}:{})}));
+   console.info(JSON.stringify({event:'komisio_siv24_portal_receipts',count:ids.length,shadow:portalMode==='shadow',reason}));
    if(portalMode==='on'){
     if(!ids.length){
-     const order=await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true}});
-     await api.inspectCompletedHistory(order.number,row.externalReference!,id=>ids.push(id));
+     const order=scoped??await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true}});
+     const result=await api.inspectCompletedHistory(order.number,row.externalReference!,id=>ids.push(id));
+     console.info(JSON.stringify({event:'komisio_siv24_history',outcome:typeof result==='string'?result:result.outcome,count:ids.length}));
     }
     if(ids.length>1)throw Error('Justificatifs ambigus.');
     if(ids.length){snapshot.receipts=ids;fromPortal=true;}

@@ -177,7 +177,13 @@ export class PresidentSivClient {
    shapeOnly(inspectExactDetail(html,this.origin,this.token,reference));
    return []; // diagnostic caller must not run normal anchor/parser/delivery logic
   }
-  return portalReceiptIds(html,this.origin,this.token,reference,note);
+  let blocked=false;
+  const anchors=portalReceiptIds(html,this.origin,this.token,reference,reason=>{
+   blocked=['approval_text','too_many','invalid_scope'].includes(reason);note?.(reason);
+  });
+  if(blocked)return [];
+  const {serializedReceiptIds}=await import('./presidentsiv-history-shadow');
+  return [...new Set([...anchors,...serializedReceiptIds(html,this.token,reference)])];
   }catch(e){note?.(e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError')?'timeout':'transport_error');throw e;}
  }
  private async file(reference:string,id:string,kind:'receipts'|'shots'){

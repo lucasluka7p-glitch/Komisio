@@ -28,3 +28,9 @@ export function portalReceiptIds(html:string,origin:string,token:string,referenc
  else note?.('no_exact_anchor');
  return [...ids];
 }
+
+export function receiptPortalMode(mode:string|undefined,number:number){
+ if(mode===undefined||mode==='on'||mode==='shadow')return mode??'on';
+ const first=/^from:([1-9]\d*)$/.exec(mode);
+ return first&&number>=Number(first[1])?'on':'off';
+}
