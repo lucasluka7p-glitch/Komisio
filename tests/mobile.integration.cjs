@@ -49,7 +49,7 @@ const {webkit,chromium,devices}=require("playwright"),assert=require('node:asser
  });
  try{
  await p.goto(base+'/dossier-whatsapp/test');
- const f=p.locator('input[placeholder="JJ/MM/AAAA"]');
+ const f=p.getByLabel(/Date de naissance/);
  await f.waitFor();await f.scrollIntoViewIfNeeded();
  assert.equal(await f.evaluate(e=>getComputedStyle(e).fontSize),'16px');
  await f.tap();
@@ -103,6 +103,26 @@ const {webkit,chromium,devices}=require("playwright"),assert=require('node:asser
  await p.getByText(/informations sont verrouillées/).waitFor();
  assert.equal(await open.count(),0);
  assert.equal(await p.locator('.response-form').count(),0);
+ Object.assign(service,{id:'changement-adresse',name:'Changement d’adresse carte grise',supplierForm:true,fields:[]});
+ await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();
+ const certificate=p.getByLabel(/Date d’émission du CI/);
+ await certificate.tap();
+ assert.equal(await certificate.getAttribute('type'),'text');
+ assert.equal(await certificate.getAttribute('inputmode'),'numeric');
+ await certificate.fill('31022026');await certificate.blur();
+ assert.equal(await certificate.evaluate(el=>el.validity.valid),false);
+ await certificate.fill('22122026');await certificate.blur();
+ assert.equal(await certificate.inputValue(),'22/12/2026');
+ assert(await certificate.evaluate(el=>{
+   const dialog=el.closest('.modal');
+   const vin=dialog.querySelector('input[placeholder="Numéro VIN"]');
+   const rect=el.getBoundingClientRect();
+   dialog.scrollLeft=50;
+   return dialog.scrollLeft===0 && dialog.scrollWidth<=dialog.clientWidth+1 &&
+     getComputedStyle(dialog).touchAction==='pan-y' &&
+     Math.abs(rect.width-vin.getBoundingClientRect().width)<1;
+ }));
+ console.log('Changement d’adresse et date du CI OK');
  Object.assign(service,{id:'carte-grise',name:'Changement de titulaire',supplierForm:true,fields:[]});
  await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();
  await p.getByLabel(/Type du nouveau titulaire/).selectOption('PHYSIQUE');

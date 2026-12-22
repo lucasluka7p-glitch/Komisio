@@ -1,6 +1,6 @@
 "use client";
-import {BirthInput} from './birth-input';
-import {isBirthDate,displayBirth} from '@/lib/birth-date';
+import {DossierDateInput} from './dossier-date-input';
+import {isDossierDate,displayDate} from '@/lib/dossier-date';
 import { api, ApiError } from "@/lib/client-api";
 export { api };
 import { ClientLogin } from "./client-login";
@@ -1985,7 +1985,7 @@ function OrderWizard({
                 }}>
                   <option value="">Choisir…</option>
                   {f.options?.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>:isBirthDate(f.key)?<BirthInput disabled={busy} required={f.required} value={answers[f.key]??f.value} yearOnly={f.type!=="date"} change={value=>setAnswers(old=>({...old,[f.key]:value}))}/>:<input disabled={busy} required={f.required} type={f.type} maxLength={500}
+                </select>:isDossierDate(f)?<DossierDateInput field={f} disabled={busy} required={f.required} value={answers[f.key]??f.value} change={value=>setAnswers(old=>({...old,[f.key]:value}))}/>:<input disabled={busy} required={f.required} type={f.type} maxLength={500}
                   value={answers[f.key]??f.value} placeholder={f.label}
                   onChange={event=>setAnswers({...answers,[f.key]:event.target.value})}/>}
               </label>)}
@@ -2015,7 +2015,7 @@ function OrderWizard({
               {!provider&&service.fields.map((f) => (
                 <label key={f.key} className="form-field">
                   {f.label} {f.required && <span>*</span>}
-                  {isBirthDate(f.key)?<BirthInput required={f.required} value={fields[f.key]||""} change={value=>setFields({...fields,[f.key]:value})}/>:f.type === "textarea" ? (
+                  {isDossierDate(f)?<DossierDateInput field={f} required={f.required} value={fields[f.key]||""} change={value=>setFields({...fields,[f.key]:value})}/>:f.type === "textarea" ? (
                     <textarea
                       required={f.required}
                       value={fields[f.key] || ""}
@@ -2045,9 +2045,7 @@ function OrderWizard({
                       type={
                         f.type === "email"
                           ? "email"
-                          : f.type === "date"
-                            ? "date"
-                            : f.type === "number" ? "number" : "text"
+                          : f.type === "number" ? "number" : "text"
                       }
                       inputMode={f.type === "number" ? "numeric" : undefined}
                       min={f.type === "number" ? 0 : undefined}
@@ -2149,8 +2147,8 @@ function OrderWizard({
             {!direct&&!requiresQuote&&<div className="order-wallet-summary"><span>Disponible : <strong>{euro(balance)}</strong></span>{balance<service.price&&<p>Il manque {euro(service.price-balance)}. Le dossier sera enregistré en attente de recharge. Contactez le support pour alimenter votre portefeuille.</p>}</div>}
             <div className="web-review">
               <h3>Vérifiez votre dossier</h3>
-              <dl>{(provider?supplierFields.map(f=>({key:f.key,label:f.label,value:f.options?.find(o=>o.value===f.value)?.label||f.value})):service.fields.map(f=>({...f,value:fields[f.key]})))
-                .filter(f=>f.value).map(f=><div key={f.key}><dt>{f.label}</dt><dd>{isBirthDate(f.key)?displayBirth(f.value):f.value}</dd></div>)}</dl>
+              <dl>{(provider?supplierFields.map(f=>({key:f.key,type:f.type,label:f.label,value:f.options?.find(o=>o.value===f.value)?.label||f.value})):service.fields.map(f=>({...f,value:fields[f.key]})))
+                .filter(f=>f.value).map(f=><div key={f.key}><dt>{f.label}</dt><dd>{isDossierDate(f)?displayDate(f.value):f.value}</dd></div>)}</dl>
               {docs.length>0&&<p>{docs.length} pièce(s) jointe(s) · {docs.map(d=>d.name).join(' · ')}</p>}
               {live&&<div className="web-destination">
                 <strong>Réception du résultat</strong>

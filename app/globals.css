@@ -4534,11 +4534,16 @@ fieldset.wa-field-grid { min-inline-size:0; margin:0; padding:0; border:0 }
   }
   .modal-overlay:has(.wizard-steps,.wa-field-grid) .modal {
     max-height:100%; scroll-behavior:auto;
+    overflow-x:hidden; overscroll-behavior-x:none;
+    touch-action:pan-y;
     scroll-padding-block:96px 88px;
   }
   .modal :is(.form-grid,.wa-field-grid,.form-field) { min-width:0; }
   .modal .form-grid > .form-field { margin-bottom:16px; gap:6px; }
-  :is(.modal,.dossier-portal) :is(.form-grid,.wa-field-grid) { touch-action:pan-x pan-y; }
+  :is(.modal,.dossier-portal) :is(.form-grid,.wa-field-grid) { touch-action:pan-y; }
+  :is(.modal,.dossier-portal) .form-field input[inputmode="numeric"] {
+    box-sizing:border-box; width:100%; min-width:0; max-width:100%;
+  }
   .modal .form-field :is(input:not([type=checkbox],[type=radio]),select,textarea) {
     max-width:100%;
   }
