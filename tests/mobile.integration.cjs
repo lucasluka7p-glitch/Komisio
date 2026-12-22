@@ -1,8 +1,11 @@
 // Run with Playwright WebKit and the standalone build listening on 127.0.0.1:3712. All APIs use fixtures.
-const {webkit,devices}=require("playwright"),assert=require('node:assert/strict');
+const {webkit,chromium,devices}=require("playwright"),assert=require('node:assert/strict');
 (async()=>{
- const b=await webkit.launch(),p=await b.newPage({...devices['iPhone 13']});
- p.setDefaultTimeout(4500);
+ const android=process.env.MOBILE_ENGINE==='chromium';
+ const device=devices[android?'Pixel 5':'iPhone 13'];
+ const b=android?await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium'}):await webkit.launch({executablePath:process.env.WEBKIT_PATH});
+ const p=await b.newPage({...device,viewport:{...device.viewport,width:Number(process.env.MOBILE_WIDTH)||device.viewport.width}});
+ p.setDefaultTimeout(9000);
  const base='http://127.0.0.1:'+(process.env.PORT||3712);
  const fields=[{key:'birthDate',type:'date',label:'Date de naissance',required:true}];
  const service={id:'test',category:'administratif',name:'Service fictif',priceCents:1000,description:'Fictif',fields,requiredDocuments:[],turnaround:'24h',active:true};
@@ -100,7 +103,32 @@ const {webkit,devices}=require("playwright"),assert=require('node:assert/strict'
  await p.getByText(/informations sont verrouillées/).waitFor();
  assert.equal(await open.count(),0);
  assert.equal(await p.locator('.response-form').count(),0);
- await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();await f.fill('29022000');await p.getByText('Mettre en pause dans cet onglet').click();
+ Object.assign(service,{id:'carte-grise',name:'Changement de titulaire',supplierForm:true,fields:[]});
+ await p.goto(base+'/');await p.getByText('Choisir ce service').first().click();
+ await p.getByLabel(/Type du nouveau titulaire/).selectOption('PHYSIQUE');
+ await f.fill('29022000');
+ assert.equal(await f.getAttribute('inputmode'),'numeric');
+ const modal=p.locator('.modal').last();
+ const street=modal.getByPlaceholder('Adresse du nouveau titulaire'),postal=modal.getByPlaceholder('Code postal');
+ await street.focus();
+ // WebKit automation has no OS keyboard. Reproduce the reduced visual viewport.
+ await p.evaluate(()=>{
+   Object.defineProperty(visualViewport,'height',{configurable:true,value:360});
+   visualViewport.dispatchEvent(new Event('resize'));
+ });
+ await p.waitForFunction(()=>document.documentElement.dataset.keyboardOpen==='true');
+ await street.evaluate(el=>el.closest('.modal').scrollTop+=el.getBoundingClientRect().top-78);
+ await street.fill('Rue du Test');await p.waitForTimeout(300);
+ const position=()=>modal.evaluate(el=>[el.scrollTop,el.getBoundingClientRect().top,window.scrollY]);
+ const initial=await position();
+ await postal.tap();await p.keyboard.type('81000');await p.waitForTimeout(300);
+ assert.deepEqual(await position(),initial);
+ assert.equal(await postal.inputValue(),'81000');
+ assert(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().bottom<=361));
+ await postal.blur();
+ await p.evaluate(()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))});
+ await p.waitForFunction(()=>document.documentElement.dataset.keyboardOpen==='false');
+ await p.getByText('Mettre en pause dans cet onglet').click();
  await p.getByText('Reprendre',{exact:true}).first().click();await f.waitFor();assert.equal(await f.inputValue(),'29/02/2000');console.log('wizard pause OK');
  assert.deepEqual(errors,[]);assert.equal(writes.length,6);
  }catch(e){console.error(errors,e.stack);process.exitCode=1}

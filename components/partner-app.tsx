@@ -226,33 +226,61 @@ export default function PartnerApp({
   useEffect(()=>{if(!selectedService)setResume(undefined)},[selectedService]);
   useEffect(() => {
     const root = document.documentElement;
+    const viewport = window.visualViewport;
     let expandedHeight = window.innerHeight;
+    let width = window.innerWidth;
+    let frame = 0;
+    let settle = 0;
+    // Let Safari finish moving its visual viewport. Only reveal the covered
+    // part of a field and never scroll the document behind the dialog.
+    const revealField = () => {
+      const field = document.activeElement;
+      const modal = field?.closest<HTMLElement>(".modal");
+      if (!modal || !field?.matches("input,textarea,select") || root.dataset.keyboardOpen !== "true") return;
+      const box = field.getBoundingClientRect();
+      const bounds = modal.getBoundingClientRect();
+      const bottom = bounds.bottom - 8;
+      const top = bounds.top + 8;
+      if (box.bottom > bottom) modal.scrollTop += box.bottom - bottom;
+      else if (box.top < top) modal.scrollTop -= top - box.top;
+    };
     const measure = () => {
-      const height = window.visualViewport?.height || window.innerHeight;
-      const editable =
-        document.activeElement?.matches("input,textarea,select") || false;
-      if (!editable) expandedHeight = window.innerHeight;
-      root.style.setProperty("--visual-height", `${height}px`);
-      root.style.setProperty(
-        "--visual-offset-top",
-        `${window.visualViewport?.offsetTop || 0}px`,
-      );
-      root.dataset.keyboardOpen = String(
-        editable && expandedHeight - height > 150,
-      );
+      frame = 0;
+      if (viewport && viewport.scale !== 1) return;
+      const height = Math.round(viewport?.height || window.innerHeight);
+      if (width !== window.innerWidth) {
+        width = window.innerWidth;
+        expandedHeight = window.innerHeight;
+      }
+      const editable = document.activeElement?.matches("input,textarea,select");
+      if (!editable || height >= expandedHeight - 100) expandedHeight = window.innerHeight;
+      root.style.setProperty("--visual-height", height + "px");
+      root.style.setProperty("--visual-offset-top", Math.round(viewport?.offsetTop || 0) + "px");
+      root.dataset.keyboardOpen = String(!!editable && expandedHeight - height > 100);
+      clearTimeout(settle);
+      settle = window.setTimeout(revealField, 140);
+    };
+    // A field switch emits focusout followed by focusin. Measure just once,
+    // with the new active element, without briefly restoring the navigation.
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
     };
     measure();
-    window.visualViewport?.addEventListener("resize", measure);
-    window.visualViewport?.addEventListener("scroll", measure);
-    window.addEventListener("resize", measure);
-    document.addEventListener("focusin", measure);
-    document.addEventListener("focusout", measure);
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    document.addEventListener("focusin", schedule);
+    document.addEventListener("focusout", schedule);
     return () => {
-      window.visualViewport?.removeEventListener("resize", measure);
-      window.visualViewport?.removeEventListener("scroll", measure);
-      window.removeEventListener("resize", measure);
-      document.removeEventListener("focusin", measure);
-      document.removeEventListener("focusout", measure);
+      cancelAnimationFrame(frame);
+      clearTimeout(settle);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      document.removeEventListener("focusin", schedule);
+      document.removeEventListener("focusout", schedule);
+      root.style.removeProperty("--visual-height");
+      root.style.removeProperty("--visual-offset-top");
       delete root.dataset.keyboardOpen;
     };
   }, []);

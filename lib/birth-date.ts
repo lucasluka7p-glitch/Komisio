@@ -1,4 +1,4 @@
-export const isBirthDate = (key:string) => /^(?:buyerBirthDate|birthDate|dateNaissance|cotiDateNaissance)$/i.test(key);
+export const isBirthDate = (key:string) => /^(?:buyerBirthDate|birthDate|dateNaissance|cotiDateNaissance|ecraDateNaissance)$/i.test(key);
 
 export function birthValue(text:string, yearOnly=false, today=new Date().toISOString().slice(0,10)) {
   const raw=text.trim();

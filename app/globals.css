@@ -4521,13 +4521,33 @@ fieldset.wa-field-grid { min-inline-size:0; margin:0; padding:0; border:0 }
 .pause-form { margin:12px 0; }
 .response-form { scroll-margin-top:90px; }
 @media (max-width: 820px), (pointer:coarse) {
-  :is(.modal,.dossier-portal,.wa-drafts) :is(input:not([type=checkbox],[type=radio]),select,textarea) {
-    font-size:16px !important; scroll-margin-block:72px; min-width:0;
+  :is(input:not([type=checkbox],[type=radio]),select,textarea) {
+    font-size:16px !important; scroll-margin-block:6px; min-width:0;
     transition-property:border-color,box-shadow; transform:none;
   }
-  .modal-overlay:has(.wizard-steps,.wa-field-grid) { top:0; height:100svh; align-items:start; }
-  .modal-overlay:has(.wizard-steps,.wa-field-grid) .modal { max-height:100%; scroll-behavior:auto; }
-  .modal:has(.wizard-steps,.wa-field-grid):focus-within { scroll-padding-bottom:35svh; }
+  :is(button,a,input,select,textarea,label) { touch-action:manipulation; }
+  html:has(.modal-overlay) { scroll-behavior:auto; overscroll-behavior:none; }
+  .modal-overlay:has(.wizard-steps,.wa-field-grid) {
+    inset:var(--visual-offset-top,0px) 0 auto;
+    height:var(--visual-height,100dvh);
+    align-items:flex-start;
+  }
+  .modal-overlay:has(.wizard-steps,.wa-field-grid) .modal {
+    max-height:100%; scroll-behavior:auto;
+    scroll-padding-block:96px 88px;
+  }
+  .modal :is(.form-grid,.wa-field-grid,.form-field) { min-width:0; }
+  .modal .form-grid > .form-field { margin-bottom:16px; gap:6px; }
+  :is(.modal,.dossier-portal) :is(.form-grid,.wa-field-grid) { touch-action:pan-x pan-y; }
+  .modal .form-field :is(input:not([type=checkbox],[type=radio]),select,textarea) {
+    max-width:100%;
+  }
+  /* Leave the full visible area for inputs when the keyboard is present.
+     Keep the header and actions in normal flow so field positions don't change. */
+  html[data-keyboard-open="true"] .modal-overlay .modal { scroll-padding-block:0; }
+  html[data-keyboard-open="true"] .modal :is(.modal-heading,.modal-footer) {
+    position:relative; inset:auto; box-shadow:none;
+  }
   .wa-review-actions .button-primary { order:-1; }
   .paused-forms strong { width:100%; }
   .pause-form { width:100%; }

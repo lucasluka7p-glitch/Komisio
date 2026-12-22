@@ -6,7 +6,7 @@ test('Saisie libre et format serveur de la naissance',()=>{
   for(const entry of ['29022000','29/02/2000','2000-02-29','29.02.2000'])
     assert.equal(birthValue(entry),'2000-02-29');
   assert.equal(displayBirth('2000-02-29'),'29/02/2000');
-  for(const key of ['dateNaissance','cotiDateNaissance','buyerBirthDate','birthDate'])assert.ok(isBirthDate(key));
+  for(const key of ['dateNaissance','cotiDateNaissance','ecraDateNaissance','buyerBirthDate','birthDate'])assert.ok(isBirthDate(key));
   assert.equal(isBirthDate('dateCession'),false);
 });
 test('Dates impossibles, incomplètes ou futures et exception WW',()=>{
