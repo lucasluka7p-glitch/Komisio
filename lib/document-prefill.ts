@@ -1,7 +1,7 @@
 import type { DocumentRole } from './document-extraction';
 import {includedDocument} from './document-matching';
 import {differentBuyer,buyerKeys} from './buyer-evidence';
-export const OCR_VERSION = 21;
+export const OCR_VERSION = 22;
 export function identityRoleForDocuments(keys: string[]): DocumentRole {
   const roles = keys.filter(key => ['buyer_identity', 'holder_identity', 'requester_identity'].includes(key));
   return roles.length === 1 ? roles[0] as DocumentRole : 'unknown';
@@ -11,7 +11,7 @@ export function ocrFieldPriorities(fields:Record<string,string>,confidence:Recor
   const priorities:Record<string,number>={};
   for(const key of Object.keys(confidence))priorities[key]=confidence[key]>=99&&/BirthDate$|^birthDate$/.test(key)?3:confidence[key]>=85?2:confidence[key]>=65?1:0;
   // An ancillary receipt must not replace the vehicle shown on the certificate.
-  if (!types.includes('registration') && (types.includes('vehicle_record') || types.includes('sale'))) {
+  if (!types.includes('registration') && (types.includes('provisional_registration') || types.includes('vehicle_record') || types.includes('sale'))) {
     for (const key of ['registration','vin','formulaNumber']) if (key in priorities) priorities[key] = 0;
   }
   const partialSale=types.includes('sale')&&(!fields.buyerLastName||!fields.buyerFirstName);

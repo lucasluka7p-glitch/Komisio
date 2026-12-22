@@ -75,20 +75,32 @@ export async function analyzeWhatsAppFile(draftId: string | null, service: Servi
     await recordSignal({kind:ocrStatus==='MANUAL_REQUIRED'?'ocr_manual':'ocr_partial',ref:draftId?'draft:'+draftId:undefined,elapsedMs:Date.now()-started});
   return { fieldKey, detectedKeys, fields: safeFields, conflicts: safeConflicts, warnings, ocrStatus, extraction };
 }
-export async function reprocessWhatsAppFile(bindingId: string, fileId: string, run?: string) {
+export async function reprocessWhatsAppFile(bindingId: string, fileId: string, run?: string, repairVersion?:number) {
   const file = await db.whatsAppFile.findFirst({ where: { id: fileId, draft: { bindingId, status: 'OPEN' } }, include: { draft: { include: { service: true } } } });
   if (!file||!includedDocument(file)) throw new HttpError(409, 'La pièce ne peut plus être relue dans ce dossier.');
+  const repair=repairVersion!==undefined;
+  if(repair&&(file.draft.version!==repairVersion||file.ocrStatus!=='MANUAL_REQUIRED'||file.draft.orderId))return;
   const bytes = await loadFile(file.storageKey);
   const hint = ['registration_certificate', 'buyer_identity', 'holder_identity', 'requester_identity'].includes(file.fieldKey || '') ? file.fieldKey : null;
-  const analysis = await analyzeWhatsAppFile(file.draftId, file.draft.service, bytes, file.mimeType, file.fileName, hint, run);
+  const analysis = await analyzeWhatsAppFile(file.draftId, file.draft.service, bytes, file.mimeType, file.fileName, hint, run, repair);
+  if(repair&&analysis.ocrStatus!=='DONE')throw new HttpError(409,'Aucune nouvelle valeur lisible.');
   await serializable(async tx => {
     const current = await tx.whatsAppDraft.findUniqueOrThrow({ where: { id: file.draftId } });
     if (current.status !== 'OPEN' || current.bindingId !== bindingId) throw new HttpError(409, 'Dossier non modifiable.');
+    if(repair){
+      if(current.version!==repairVersion||current.orderId)return;
+      const previous=current.fields as Record<string,string>;
+      const given=(current.ocrState as OcrState)?.providerAnswers||{};
+      const plate=given.immatriculation||previous.registration,vin=given.vin||previous.vin;
+      if(plate&&registrationNumber(plate)!==analysis.fields.registration||vin&&vin.toUpperCase()!==analysis.fields.vin)
+        throw new HttpError(409,'Véhicule à vérifier avant relecture.');
+    }
     const latestFile=await tx.whatsAppFile.findUniqueOrThrow({where:{id:file.id},select:{fieldKey:true}});
     if(!includedDocument(latestFile))return;
     const merged = mergeOcrSuggestions(current.fields as Record<string, string>, current.ocrState as OcrState, differentBuyer(current.fields as Record<string,string>,analysis.fields)?Object.fromEntries(Object.entries(analysis.fields).filter(([k])=>!buyerKeys.includes(k))):analysis.fields, analysis.conflicts, extractionPriorities(analysis.extraction));
     await tx.whatsAppFile.update({ where: { id: file.id }, data: { fieldKey: analysis.fieldKey, detectedKeys: analysis.detectedKeys, extraction: analysis.extraction, ocrStatus: analysis.ocrStatus, warnings: analysis.warnings } });
-    await tx.whatsAppDraft.update({ where: { id: file.draftId }, data: { fields: merged.fields, ocrState: merged.state, version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
+    await tx.whatsAppDraft.update({ where: { id: file.draftId }, data: { fields: merged.fields, ocrState: merged.state,
+      ...(repair?{autoCheckVersion:current.version+1,pendingFieldKey:null}:{}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
   });
   return file.draftId;
 }

@@ -4,7 +4,7 @@ import { registrationOpticalZones } from './registration-mrz';
 import { registrationNumber } from './vehicle-identifiers';
 /** Only document labels and checked optical zones become reviewable suggestions. */
 export type DocumentRole = 'registration' | 'buyer_identity' | 'holder_identity' | 'requester_identity' | 'unknown';
-export type DocumentType = 'registration' | 'registration_request' | 'purchase_declaration' | 'vehicle_record' | 'identity' | 'sale' | 'address' | 'unknown';
+export type DocumentType = 'provisional_registration' | 'registration' | 'registration_request' | 'purchase_declaration' | 'vehicle_record' | 'identity' | 'sale' | 'address' | 'unknown';
 export type DocumentExtraction = {
   fields: Record<string, string>; confidence: number; fieldConfidence: Record<string, number>;
   warnings: string[]; reviewRequired: true; documentType: DocumentType;
@@ -70,6 +70,8 @@ export function documentType(text: string): DocumentType {
   if (workflow || compact.includes('FICHEDIDENTIFICATIONDUVEHICULE') ||
       (compact.includes('ACCUSEDENREGISTREMENT') && compact.includes('CHANGEMENTDETITULAIRE')))
     return 'vehicle_record';
+  if (/CERTIFICATPROVISOIREDIMMATRICULATIONWW/.test(compact) &&
+      /DATEDUCPI|PERIODEDEVALIDITE|NUMERODIDENTIFICATION/.test(compact)) return 'provisional_registration';
   if (/DEMANDEDECERTIFICATD(?:IMMATRICULATION|IMATRICULATION)|13750/.test(compact)) return 'registration_request';
   if (/ATTESTATIONDHEBERGEMENT|JUSTIFICATIFDEDOMICILE/.test(compact)) return 'address';
   if (registrationOpticalZones(text).length) return 'registration';
@@ -186,6 +188,36 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
       });
       putProvider('purchaseProfessionalSiret', ids);
     }
+  }
+  if(type==='provisional_registration'&&confidence>=65){
+    // WW documents use column headers, with their values on a separate line.
+    // C.1 identifies the temporary holder. It does not establish a sale.
+    const page=normalize(text).replace(/[‐‑‒–—−]/g,'-');
+    const plates=[...new Set(Array.from(page.matchAll(/\b([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})\b/g),m=>m[1]+'-'+m[2]+'-'+m[3]))];
+    const vins=[...new Set(Array.from(page.matchAll(/\b[A-HJ-NPR-Z0-9]{17}\b/g),m=>m[0]).filter(v=>/[A-Z]/.test(v)&&/\d/.test(v)))];
+    if(plates.length>1||vins.length>1||plates.some(v=>!v.startsWith('WW-'))){
+      warnings.push('Références incompatibles sur le CPI WW. Vérifiez le véhicule.');
+      return result();
+    }
+    put('registration',plates);
+    put('vin',vins);
+    const header=page.split(/PERIODE DE VALIDITE|ATTRIBUE A/)[0];
+    const dates=header.match(/\b\d{2}\/\d{2}\/\d{4}\b/g)||[];
+    if(dates.length===2&&/DATE DU CPI[\s\S]*DATE DE (?:1|PREMIERE)/.test(header)){
+      putProvider('certificateIssueDate',[dates[0]],isoDate);
+      put('firstRegistration',[dates[1]],isoDate);
+    }
+    const block=text.split(/\(\s*C\s*\.\s*1\s*\)/i);
+    if(block.length===2){
+      const rows=block[1].split(/\(\s*D\.1\s*\)/)[0].split(/\r?\n/).map(tidy).filter(Boolean);
+      const town=rows.findIndex(townReached);
+      if(town===3&&personalName(rows[0])&&personalName(rows[1])&&/^\d+\s/.test(rows[2])){
+        putProvider('lastName',[rows[0]],personalName);
+        putProvider('firstName',[rows[1]],personalName);
+        putProvider('holderAddress',[rows.slice(2,4).join(' ')],address);
+      }
+    }
+    warnings.push('CPI WW provisoire. Vérifiez le titulaire et la démarche. Le numéro d’ordre du CPI ne vaut pas numéro de formule.');
   }
   // Supporting records can contain several people's names. Only read their
   // vehicle section. They must never count as a registration or buyer ID.
