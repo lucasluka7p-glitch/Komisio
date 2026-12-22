@@ -104,7 +104,11 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    if(imported[receipt])continue;
    let bytes:Buffer;
    try{bytes=await api.receipt(row.externalReference!,receipt);}catch{receiptTemporarilyUnavailable=true;break;}
-   await assertReceipt(bytes,row.externalReference!,row.payload);
+   try{await assertReceipt(bytes,row.externalReference!,row.payload,fromPortal&&!pilot);}
+   catch{
+    console.warn(JSON.stringify({event:'komisio_siv24_unverified'}));
+    throw Error('Justificatif non confirmé.');
+   }
    const mime=fileMime(bytes);if(!mime||fromPortal&&(mime!=='application/pdf'||!bytes.subarray(0,5).equals(Buffer.from('%PDF-'))))throw Error('Le fournisseur a renvoyé un fichier non reconnu. Vérifiez le livrable.');
    staged.push({receipt,digest:createHash('sha256').update(bytes).digest('hex'),id:randomUUID(),key:await storeFile(bytes),mime,size:bytes.length});
   }
@@ -234,7 +238,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
   if(isProviderFailure(snapshot.status)&&(row.externalStatus!==snapshot.status||row.externalError!==snapshot.error))await recordSignal({kind:providerFailureSignal(snapshot.error,snapshot.status!),ref:'order:'+row.orderId});
   return {synced:1,files:staged.length,feedbackImage:!!feedbackImage};
  }catch(error){
-  const message=error instanceof Error&&/^(?:Autorisation fournisseur|Le fournisseur|Statut fournisseur|La référence|Un autre import)/.test(error.message)?error.message:'Synchronisation interrompue. Les données sont conservées ; nouvelle vérification programmée.';
+  const message=error instanceof Error&&error.message==='Justificatif non confirmé.'?'PDF reçu, correspondance avec le véhicule à vérifier.':error instanceof Error&&/^(?:Autorisation fournisseur|Le fournisseur|Statut fournisseur|La référence|Un autre import)/.test(error.message)?error.message:'Synchronisation interrompue. Les données sont conservées ; nouvelle vérification programmée.';
   await db.presidentSivSubmission.update({where:{id:row.id},data:{syncError:message,nextSyncAt:new Date(Date.now()+120000)}});
   await recordSignal({kind:'provider_lookup_failed',ref:'order:'+row.orderId});
   return {synced:0,waiting:true};

@@ -20,3 +20,16 @@ test('la reprise du portail ne publie pas les anciens dossiers',()=>{
  for(const mode of ['off','from:','from:0','from:1x'])assert.equal(receiptPortalMode(mode,72),'off');
  assert.equal(receiptPortalMode('shadow',72),'shadow');
 });
+
+import {verifyReceiptText} from '../lib/server/verified-receipt';
+test('un certificat sans référence imprimée exige une route exacte, le VIN et la plaque',()=>{
+ const vehicle={vin:'VF123456789012345',immatriculation:'AB-123-CD'};
+ const page='AB-123-CD VF123456789012345';
+ const check=(text:string,portal=true)=>verifyReceiptText(text,'SIV24-TEST',vehicle,portal);
+ check(page);
+ check('SIV24-TEST AB-123-CD',false);
+ assert.throws(()=>check(page,false));
+ assert.throws(()=>check('AB-123-CD'));
+ assert.throws(()=>check(page+' SIV24-OTHER'));
+ assert.throws(()=>check(page+' XY-555-XY'));
+});
