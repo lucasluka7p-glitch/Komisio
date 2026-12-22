@@ -47,3 +47,17 @@ test('AECT sans VIN : route exacte, plaque unique et identité complète du nouv
   assert.throws(()=>verify(bad));
  assert.throws(()=>verifyReceiptText(page,'SIV24-TEST',{...data,typeDocumentSortie:'CPI'},true));
 });
+
+test('AECT avec nom et prénoms dans des rubriques distinctes',()=>{
+ const data={typeDocumentSortie:'AECT',vehicule:{immatriculation:'AB-123-CD'},
+  cotitulaire:{typePersonne:'absent'},ancienTitulaire:{nomOuRaisonSociale:'DURAND'},
+  nouveauTitulaire:{typePersonne:'PHYSIQUE',identite:{nomNaissance:'MARTIN',prenoms:'Léa Marie'}}};
+ const title='Accusé changement de titulaire AB-123-CD ';
+ const check=(text:string)=>verifyReceiptText(text,'SIV24-TEST',data,true);
+ check(title+'Nom : MARTIN Prénom : Léa Marie');
+ check(title+'MARTIN Nom d’usage : — Prénom(s) Léa Marie');
+ assert.throws(()=>check(title+'MARTIN, Prénom : Léa'));
+ assert.throws(()=>check('AB-123-CD MARTIN Nom d’usage : — Prénom(s) Léa Marie'));
+ assert.throws(()=>check(title+'MARTIN Société MARTIN Prénom(s) Léa Marie'));
+ assert.throws(()=>check(title+'MARTIN Prénom : Léa Marie XY-234-AB'));
+});

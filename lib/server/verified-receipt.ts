@@ -20,11 +20,11 @@ function identifiers(payload:unknown) {
 }
 
 // Some AECT receipts identify the new holder instead of printing the VIN.
-// Match complete adjacent names, never a partial surname or the old holder.
+// Use complete names from the new holder, including multi-part given names.
 function holderEvidence(content:string,payload:unknown){
- const data=payload as {typeDocumentSortie?:string;nouveauTitulaire?:{
+ const data=payload as {typeDocumentSortie?:string;ancienTitulaire?:{nomOuRaisonSociale?:string};
+  cotitulaire?:{typePersonne?:string};nouveauTitulaire?:{
   typePersonne?:string;identite?:{nomNaissance?:string;prenoms?:string};
-  adresse?:{codePostal?:string;ligne1?:string}
  }};
  const holder=data?.nouveauTitulaire;
  if(data?.typeDocumentSortie!=='AECT'||holder?.typePersonne!=='PHYSIQUE')return null;
@@ -32,10 +32,17 @@ function holderEvidence(content:string,payload:unknown){
  const page=' '+words(content)+' ';
  const has=(s:string)=>!!s&&page.includes(' '+s+' ');
  const last=words(holder.identite?.nomNaissance),first=words(holder.identite?.prenoms);
- const fullName=last.length>=2&&first.length>=2&&
-  (has(last+' '+first)||has(first+' '+last));
- return {fullName,last:has(last),first:has(first),street:has(words(holder.adresse?.ligne1)),
-  postcode:has(words(holder.adresse?.codePostal)),vinLabel:has('VIN'),aect:has('CHANGEMENT DE TITULAIRE')};
+ const aect=has('CHANGEMENT DE TITULAIRE');
+ const adjacent=has(last+' '+first)||has(first+' '+last);
+ // On official acknowledgements the fields can be in separate columns.
+ // Require an unambiguous single buyer and reject tokens shared with the seller.
+ const seller=' '+words(data.ancienTitulaire?.nomOuRaisonSociale)+' ';
+ const unique=(s:string)=>has(s)&&page.indexOf(' '+s+' ')===page.lastIndexOf(' '+s+' ')&&!seller.includes(' '+s+' ');
+ const separate=aect&&data.cotitulaire?.typePersonne==='absent'&&last!==first&&
+  last.length>=3&&first.length>=3&&unique(last)&&unique(first);
+ const labelled=has(last+' PRENOM '+first)||has(last+' PRENOMS '+first)||has(first+' NOM '+last);
+ const fullName=last.length>=2&&first.length>=2&&(adjacent||aect&&labelled||separate);
+ return {fullName,aect,adjacent,labelled,separate};
 }
 
 // Require a single legible document, an exact supplier identity and independent
