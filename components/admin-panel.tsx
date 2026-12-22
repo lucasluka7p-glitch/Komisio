@@ -1,4 +1,5 @@
 "use client";
+import {OrderCorrection} from "./order-correction";
 import { api } from "@/lib/client-api";
 import { AdminWorkTools } from "./admin-work-tools";
 import { ClientAccounts } from "./client-accounts";
@@ -49,6 +50,7 @@ import { Modal, Status } from "@/components/ui";
 import "./admin.css";
 
 type Props = {
+  onCorrected?:()=>void;
   services: Service[];
   orders: Order[];
   balance: number;
@@ -158,6 +160,7 @@ const exportCsv = (name: string, rows: unknown[][]) => {
 };
 
 export default function AdminPanel({
+  onCorrected,
   services,
   orders,
   balance,
@@ -1385,6 +1388,7 @@ export default function AdminPanel({
           <OrderQuote order={selected} live={isLive} admin notify={notify} onUpdate={updated => { onUpdateOrder(updated); setSelected(updated); setNextStatus(updated.status); setNote(updated.note || ""); }} />
           <OriginalDocumentPanel key={selected.id} order={selected} live={isLive} admin disabled={busy} onBusyChange={setBusy} notify={notify} onUpdate={updated => { onUpdateOrder(updated); setSelected(updated); setNextStatus(updated.status); setNote(updated.note || ""); }} />
           <div className="admin-work-next"><button type="button" className="button button-secondary" disabled={busy||shownOrders.length<2} onClick={()=>{const index=shownOrders.findIndex(order=>order.id===selected.id);openOrder(shownOrders[(index+1)%shownOrders.length]);}}>Dossier suivant <ArrowRight size={16}/></button></div>
+          {isLive&&!deliverables.length&&<OrderCorrection key={selected.id} admin order={selected} services={services} notify={notify} onDone={()=>{setSelected(null);onCorrected?.();}}/>}
           <AdminWorkTools key={selected.id} order={selected} services={services} live={isLive} notify={notify}/>
           <form onSubmit={saveOrder} className="admin-order-form">
             <div className="admin-detail-top">

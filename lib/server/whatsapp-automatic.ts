@@ -19,7 +19,7 @@ export async function automaticallySubmitWhatsAppDraft(draftId?:string){
   await db.whatsAppDraft.updateMany({where:{id:interrupted.id,status:'SUBMITTING'},data:{status:'OPEN',reviewedVersion:null,reviewSnapshot:Prisma.DbNull,autoCheckVersion:-1}});
  }
 
- const draft=await db.whatsAppDraft.findFirst({where:{...(draftId?{id:draftId}:{}),status:'OPEN',version:{gt:db.whatsAppDraft.fields.autoCheckVersion},binding:{active:true,bot:{enabled:true,archived:false},user:{disabled:false,accessReady:true}}},orderBy:{updatedAt:'desc'},include:{binding:true}});
+ const draft=await db.whatsAppDraft.findFirst({where:{...(draftId?{id:draftId}:{}),status:'OPEN',replacesOrderId:null,version:{gt:db.whatsAppDraft.fields.autoCheckVersion},binding:{active:true,bot:{enabled:true,archived:false},user:{disabled:false,accessReady:true}}},orderBy:{updatedAt:'desc'},include:{binding:true}});
  if(!draft)return false;
  // A shared upload link can add documents but cannot cause an order to be submitted.
  if((draft.ocrState as {webDepositReviewRequired?:boolean}).webDepositReviewRequired){

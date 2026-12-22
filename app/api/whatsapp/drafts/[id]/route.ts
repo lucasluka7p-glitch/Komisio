@@ -7,8 +7,8 @@ function clientView(data:Awaited<ReturnType<typeof getWhatsAppDraft>>, guest:boo
   if(!guest) return data;
   const {draft,provider,ownership,missing,processing,pricing}=data;
   return {provider:provider?{fields:provider.fields}:null,ownership,missing,processing,
-    pricing:{priceCents:pricing.priceCents,requiresQuote:pricing.requiresQuote,directProcessing:pricing.directProcessing},
-    draft:{id:draft.id,number:draft.number,serviceId:draft.serviceId,status:draft.status,fields:draft.fields,
+    pricing:{fundedOrderNumber:pricing.fundedOrderNumber,priceCents:pricing.priceCents,requiresQuote:pricing.requiresQuote,directProcessing:pricing.directProcessing},
+    draft:{id:draft.id,replacesOrderId:draft.replacesOrderId?'correction':null,number:draft.number,serviceId:draft.serviceId,status:draft.status,fields:draft.fields,
       customerName:draft.customerName,version:draft.version,reviewedVersion:draft.reviewedVersion,orderId:draft.orderId,
       files:draft.files.map(({id,fileName,mimeType,fieldKey,ocrStatus,warnings,detectedKeys})=>({id,fileName,mimeType,fieldKey,ocrStatus,warnings,detectedKeys})),
       service:{id:draft.service.id,name:draft.service.name,fields:draft.service.fields,requiredDocuments:draft.service.requiredDocuments}},

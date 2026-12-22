@@ -37,7 +37,7 @@ export function providerFailureNote(order:{number:number;fields:unknown},error:s
  }
  const fields=order.fields&&typeof order.fields==='object'&&!Array.isArray(order.fields)?order.fields as Record<string,unknown>:{},plate=typeof fields.registration==='string'?fields.registration.replace(/[^A-Za-z0-9 -]/g,'').slice(0,20):'';
  const heading=status==='NEEDS_MANUAL'||action.startsWith('Aucune correction')?'⚠️ Vérification en cours':'❌ Accusé négatif';
- const support=/Aucune correction|L’équipe doit|L’équipe vérifie le motif/.test(action)?'':`\nPour transmettre une correction : support #${order.number} votre message.`;
+ const support=`\nCorriger dans Komisio → Mes dossiers ou tapez modifier #${order.number} sur WhatsApp. Vérifiez avec voir puis valider.`;
  return `${heading}\n🚗 Dossier #${order.number}${plate?' · '+plate:''}\nMotif : ${reason}\nÀ revoir : ${action}${support}${hasImage?'\n📎 Capture du fournisseur jointe.':''}`;
 }
 export function providerFeedbackKey(status:string,error:string|null){

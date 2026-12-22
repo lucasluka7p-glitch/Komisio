@@ -1,3 +1,5 @@
+import {correctedFields} from './funded-correction';
+import {correctionSource} from './correction-policy';
 import {automaticResultDestination} from '../whatsapp-result-route';
 import {resultRouteSelect,resultRouteWhere} from './whatsapp-result-route';
 import {prepareWhatsAppProvider,providerCustomerName,providerCanonicalKey} from './whatsapp-provider';
@@ -131,11 +133,32 @@ export async function createOrder(
     if (!service) throw new HttpError(404, "Service indisponible");
     const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
     const whatsappBinding = channel ? await tx.whatsAppBinding.findFirst({ where: { id: channel.whatsappBindingId, userId, active: true } }) : null;
-    if (channel && (!whatsappBinding || user.pricingVersion < 1)) throw new HttpError(403, "Accès WhatsApp indisponible.");
+
     const draft=channel?.draftId?await tx.whatsAppDraft.findFirst({where:{id:channel.draftId,bindingId:channel.whatsappBindingId,userId,serviceId:service.id,submitKey:input.idempotencyKey,status:'SUBMITTING'}}):null;
     if(channel?.automatic){const workflow=await tx.workflowSettings.findUnique({where:{id:'platform'}});if(!workflow?.directProcessing||!workflow.whatsappAutoSubmit)throw new HttpError(409,'Le dépôt automatique est désactivé.');}
     if(channel?.draftId&&!draft)throw new HttpError(409,'Le dossier WhatsApp ne peut plus être déposé.');
-    if(draft?.replacesOrderId){const previous=await tx.order.findUnique({where:{id:draft.replacesOrderId},select:{status:true}});if(previous?.status!=='CANCELLED')throw new HttpError(409,'Le retrait de l’ancien dossier doit être confirmé avant son remplacement.');}
+    const webCorrection=draft?.replacesOrderId&&!whatsappBinding&&await tx.whatsAppBinding.findFirst({
+      where:{id:draft.bindingId,userId,active:false,conversation:'web:'+userId,phone:'web:'+userId}
+    });
+    if(channel&&!webCorrection&&(!whatsappBinding||user.pricingVersion<1))throw new HttpError(403,'Accès WhatsApp indisponible.');
+    let correctionRoute=null;
+    if(draft?.replacesOrderId){
+      const {order:previous,state}=await correctionSource(tx,draft.replacesOrderId,userId);
+      if(channel?.automatic||!(draft.ocrState as {correctionReady?:boolean}).correctionReady||
+         previous.serviceId!==service.id||previous.billingMode!=='DIRECT'||!await directProcessingEnabled(tx))
+        throw new HttpError(409,'Vérifiez le mode de traitement et les corrections avant renvoi.');
+      if(state==='pending')throw new HttpError(409,'Le retrait du dossier précédent doit être confirmé.');
+      if(webCorrection){
+        const route=(previous.formSnapshot as {resultBindingId?:string}).resultBindingId;
+        if(route)correctionRoute=await tx.whatsAppBinding.findFirst({where:{id:route,userId,active:true},select:resultRouteSelect});
+      }
+      if(state==='replaceable'){
+        await tx.order.update({where:{id:previous.id},data:{status:'CANCELLED',events:{create:{
+          actorId:userId,status:'CANCELLED',note:'Remplacé après correction par le dossier #'+draft.number+'.'
+        }}}});
+        await tx.presidentSivSubmission.updateMany({where:{orderId:previous.id},data:{status:'CANCELLED',nextSyncAt:null,version:{increment:1}}});
+      }
+    }
     if(draft&&await tx.whatsAppInbound.count({where:{bindingId:draft.bindingId,status:{in:['PENDING','PROCESSING']},id:{not:draft.sourceMessageId},...(channel?.automatic?{}:{OR:['image','document','video'].map(type=>({payload:{path:['type'],equals:type}}))})}}))throw new HttpError(409,'Lecture des documents en cours. Le dossier est conservé.');
     const webRoute=!channel&&input.resultBindingId!==null
       ? input.resultBindingId
@@ -143,7 +166,7 @@ export async function createOrder(
         : automaticResultDestination(await tx.whatsAppBinding.findMany({where:resultRouteWhere(userId),select:resultRouteSelect,orderBy:[{createdAt:'asc'},{id:'asc'}]}))
       : null;
     if(!channel&&input.resultBindingId&&!webRoute)throw new HttpError(409,'La conversation WhatsApp sélectionnée n’est plus disponible.');
-    const resultRoute=whatsappBinding??webRoute;
+    const resultRoute=whatsappBinding??correctionRoute??webRoute;
     let siteProvider=null;
     if(!channel&&siteAnswers){
       const settings=await tx.workflowSettings.findUnique({where:{id:'platform'}});
@@ -165,6 +188,7 @@ export async function createOrder(
     }
     const provider=draft?await prepareWhatsAppProvider(tx,draft):siteProvider;
     if(provider&&(provider.missing.length||provider.issues.length))throw new HttpError(409,'Complétez les informations fournisseur dans WhatsApp avant de valider.');
+    if(draft?.replacesOrderId&&provider)input={...input,fields:correctedFields(service.fields,input.fields,provider)};
     if (user.disabled || !user.accessReady || (user.mustChangePassword && !whatsappBinding)) throw new HttpError(403, "Accès client indisponible.");
     const rule = await tx.clientServicePrice.findUnique({ where: { userId_serviceId: { userId, serviceId: service.id } } });
     const tariff = resolvePrice(service, user, rule as import("../pricing").PriceRule | null);
