@@ -61,3 +61,16 @@ test('AECT avec nom et prénoms dans des rubriques distinctes',()=>{
  assert.throws(()=>check(title+'MARTIN Société MARTIN Prénom(s) Léa Marie'));
  assert.throws(()=>check(title+'MARTIN Prénom : Léa Marie XY-234-AB'));
 });
+
+import {requestedPortalRead} from '../lib/presidentsiv-portal';
+test('une reprise ciblée ne débloque ni les autres dossiers ni une autre configuration',()=>{
+ const row={id:'submission',externalReference:'SIV24-A',configVersion:1};
+ const form={resultBindingId:'binding',resultGroup:{botId:'bot',groupId:'group'},
+  receiptRecovery:{submissionId:row.id,reference:row.externalReference,configVersion:1,bindingId:'binding',expiresAt:2000}};
+ const allowed=(snapshot:unknown,submission=row,mode='from:72')=>requestedPortalRead(mode,snapshot,submission,1000);
+ assert.ok(allowed(form));
+ for(const mode of ['off','shadow','from:0','invalid'])assert.ok(!allowed(form,row,mode));
+ for(const change of [{resultGroup:null},{resultBindingId:'other'},{receiptRecovery:null},
+  {receiptRecovery:{...form.receiptRecovery,expiresAt:999}}])assert.ok(!allowed({...form,...change}));
+ for(const change of [{id:'other'},{configVersion:2},{externalReference:'SIV24-B'}])assert.ok(!allowed(form,{...row,...change}));
+});

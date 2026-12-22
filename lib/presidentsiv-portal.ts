@@ -34,3 +34,19 @@ export function receiptPortalMode(mode:string|undefined,number:number){
  const first=/^from:([1-9]\d*)$/.exec(mode);
  return first&&number>=Number(first[1])?'on':'off';
 }
+
+// Older orders predate automatic portal imports. An operator can request a
+// bounded read for a single submission, pinned to its verified delivery route.
+export function requestedPortalRead(mode:string|undefined, snapshot:unknown, submission:{
+ id:string;externalReference:string|null;configVersion:number
+},now=Date.now()){
+ if(!mode||!/^from:[1-9]\d*$/.test(mode))return false;
+ const form=snapshot as {resultBindingId?:string;resultGroup?:{groupId?:string;botId?:string};
+  receiptRecovery?:{submissionId:string;reference:string;configVersion:number;bindingId:string;expiresAt:number}};
+ const request=form?.receiptRecovery;
+ return !!request&&!!form.resultGroup?.groupId&&!!form.resultGroup.botId&&!!form.resultBindingId&&
+  request.bindingId===form.resultBindingId&&request.submissionId===submission.id&&
+  !!submission.externalReference&&request.reference===submission.externalReference&&
+  request.configVersion===submission.configVersion&&Number.isSafeInteger(request.expiresAt)&&
+  request.expiresAt>now&&request.expiresAt<=now+3600000;
+}

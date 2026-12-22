@@ -1,6 +1,6 @@
 import {assertReceipt} from './verified-receipt';
 import {parseDetailShapeArm,type DetailShape} from './presidentsiv-detail-shape';
-import {receiptPortalMode,type PortalProbeReason as DetailShapeProbeReason} from '../presidentsiv-portal';
+import {receiptPortalMode,requestedPortalRead,type PortalProbeReason as DetailShapeProbeReason} from '../presidentsiv-portal';
 import {recordSignal} from './operations-signals';
 import {providerFailureSignal} from '../operations-signals';
 import {feedbackState,isProviderFailure,providerFeedbackKey,providerFailureNote} from '../provider-feedback';
@@ -48,8 +48,10 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
   let fromPortal=false,receiptTemporarilyUnavailable=false;
   const mode=process.env.KOMISIO_SIV24_PORTAL_RECEIPTS;
   const scoped=mode?.startsWith('from:')&&snapshot.status==='COMPLETED'&&!snapshot.receipts.length
-   ?await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true}}):null;
-  const portalMode=pilot?'on':receiptPortalMode(mode,scoped?.number??0);
+   ?await db.order.findUniqueOrThrow({where:{id:row.orderId},select:{number:true,status:true,formSnapshot:true}}):null;
+  const recovery=scoped?.status==='PROCESSING'&&!row.reviewRequired&&
+   !Object.keys(imported).length&&requestedPortalRead(mode,scoped.formSnapshot,row);
+  const portalMode=pilot||recovery?'on':receiptPortalMode(mode,scoped?.number??0);
   if(snapshot.status==='COMPLETED'&&(row.reviewRequired||snapshot.receipts.length>1||
     Object.keys(imported).length&&snapshot.receipts.some(id=>!Object.hasOwn(imported,id))))throw Error('Justificatif ambigu.');
   if(snapshot.status==='COMPLETED'&&Object.keys(imported).length&&!snapshot.receipts.length)
