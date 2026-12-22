@@ -51,7 +51,27 @@ async function run(){
  assert.equal(await automaticallySubmitWhatsAppDraft(draft.id),false);
  await assert.rejects(edit('submit',updated.draft.version),/Consultez/);
  await edit('review',updated.draft.version);
- const sent=await edit('submit',updated.draft.version);
+ // A WhatsApp client may still have a temporary password when an admin retries in Komisio.
+ const telegramId=String(Date.now());
+ Object.assign(process.env,{APP_URL:'http://127.0.0.1',SESSION_SECRET:randomUUID()+randomUUID(),ADMIN_TELEGRAM_IDS:telegramId});
+ const {sessionCookie}=require('../lib/server/auth.ts');
+ // No Next request context or external notification delivery in this isolated test.
+ require('next/server').after=()=>{};
+ const {PATCH}=require('../app/api/whatsapp/drafts/[id]/route.ts');
+ const admin=await db.user.create({data:{telegramId,firstName:'Admin'}});
+ const submitAs=actor=>PATCH(new Request(process.env.APP_URL+'/api/whatsapp/drafts/'+draft.id,{
+   method:'PATCH',headers:{origin:process.env.APP_URL,cookie:sessionCookie(actor).split(';')[0],'content-type':'application/json'},
+   body:JSON.stringify({action:'submit',expectedVersion:updated.draft.version})
+ }),{params:Promise.resolve({id:draft.id})});
+ await db.user.update({where:{id:userId},data:{mustChangePassword:true,disabled:true}});
+ assert.equal((await submitAs(admin.id)).status,403);
+ await db.user.update({where:{id:userId},data:{disabled:false}});
+ assert.equal((await submitAs(userId)).status,403);
+ await edit('review',updated.draft.version);
+ const response=await submitAs(admin.id);
+ const sent=await response.json();
+ assert.equal(response.status,200,JSON.stringify(sent.error));
+ assert.equal((await db.user.findUniqueOrThrow({where:{id:userId}})).mustChangePassword,true);
  assert.equal((await edit('submit',updated.draft.version)).orderId,sent.orderId);
  const next=await db.order.findUniqueOrThrow({where:{id:sent.orderId},include:{presidentSivSubmissions:true}});
  const copied=await db.document.findFirstOrThrow({where:{orderId:next.id,kind:'ATTACHMENT'}});

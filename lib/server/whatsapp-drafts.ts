@@ -169,6 +169,8 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
   if (view.missing.length) throw new HttpError(400, `À compléter : ${view.missing.join(' ; ')}`);
   if(current.replacesOrderId){
     if(automatic)throw new HttpError(409,'Confirmez le renvoi après vérification.');
+    const owner=await db.user.findUniqueOrThrow({where:{id:current.userId},select:{disabled:true,accessReady:true}});
+    if(owner.disabled||!owner.accessReady)throw new HttpError(403,'Accès client indisponible. Le compte client doit être actif avant le renvoi.');
     const {state}=await correctionSource(db,current.replacesOrderId,current.userId);
     if(state==='pending'&&view.pricing.fundedOrderNumber)throw new HttpError(409,'Règlement conservé. Attendez la confirmation du refus avant de renvoyer ce dossier.');
     if(state==='pending'){
@@ -198,7 +200,8 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
     // Only this internal channel may use the verified supplier contract. Public
     // site requests still go through orderInput's ordinary service validation.
     const input=view.provider?{...orderBaseInput.parse(raw),customerName:providerCustomerName(view.provider,view.draft.number)}:orderInput.parse(raw);
-    const order = await createOrder(view.draft.userId, input, { whatsappBindingId: view.draft.bindingId, draftId:view.draft.id,automatic });
+    const order = await createOrder(view.draft.userId, input, { whatsappBindingId: view.draft.bindingId, draftId:view.draft.id,automatic,
+      adminCorrectionActorId:admin && current.replacesOrderId && !viaDossierLink && !automatic ? actorId : undefined });
     await db.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: order.id } });
     return { ...(await getWhatsAppDraft(id, admin ? undefined : actorId)), orderId: order.id };
   } catch (error) {

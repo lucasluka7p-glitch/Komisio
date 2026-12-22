@@ -116,7 +116,7 @@ export async function payOrderWithWallet(
 export async function createOrder(
   userId: string,
   input: z.infer<typeof orderInput>,
-  channel?: { whatsappBindingId: string; draftId?: string;automatic?:boolean },
+  channel?: { whatsappBindingId: string; draftId?: string;automatic?:boolean;adminCorrectionActorId?:string },
   siteAnswers?:Record<string,string>,
 ) {
   return serializable(async (tx) => {
@@ -141,6 +141,10 @@ export async function createOrder(
       where:{id:draft.bindingId,userId,active:false,conversation:'web:'+userId,phone:'web:'+userId}
     });
     if(channel&&!webCorrection&&(!whatsappBinding||user.pricingVersion<1))throw new HttpError(403,'Accès WhatsApp indisponible.');
+    // A verified admin is acting with their own session, not the client's temporary password.
+    const adminRetry = webCorrection && channel?.adminCorrectionActorId && !channel.automatic;
+    if (user.disabled || !user.accessReady || (user.mustChangePassword && !whatsappBinding && !adminRetry))
+      throw new HttpError(403, "Accès client indisponible.");
     let correctionRoute=null;
     if(draft?.replacesOrderId){
       const {order:previous,state}=await correctionSource(tx,draft.replacesOrderId,userId);
@@ -154,7 +158,7 @@ export async function createOrder(
       }
       if(state==='replaceable'){
         await tx.order.update({where:{id:previous.id},data:{status:'CANCELLED',events:{create:{
-          actorId:userId,status:'CANCELLED',note:'Remplacé après correction par le dossier #'+draft.number+'.'
+          actorId:channel?.adminCorrectionActorId ?? userId,status:'CANCELLED',note:'Remplacé après correction par le dossier #'+draft.number+'.'
         }}}});
         await tx.presidentSivSubmission.updateMany({where:{orderId:previous.id},data:{status:'CANCELLED',nextSyncAt:null,version:{increment:1}}});
       }
@@ -189,7 +193,6 @@ export async function createOrder(
     const provider=draft?await prepareWhatsAppProvider(tx,draft):siteProvider;
     if(provider&&(provider.missing.length||provider.issues.length))throw new HttpError(409,'Complétez les informations fournisseur dans WhatsApp avant de valider.');
     if(draft?.replacesOrderId&&provider)input={...input,fields:correctedFields(service.fields,input.fields,provider)};
-    if (user.disabled || !user.accessReady || (user.mustChangePassword && !whatsappBinding)) throw new HttpError(403, "Accès client indisponible.");
     const rule = await tx.clientServicePrice.findUnique({ where: { userId_serviceId: { userId, serviceId: service.id } } });
     const tariff = resolvePrice(service, user, rule as import("../pricing").PriceRule | null);
     const direct=await directProcessingEnabled(tx);
