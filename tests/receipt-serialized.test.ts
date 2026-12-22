@@ -33,3 +33,17 @@ test('un certificat sans référence imprimée exige une route exacte, le VIN et
  assert.throws(()=>check(page+' SIV24-OTHER'));
  assert.throws(()=>check(page+' XY-555-XY'));
 });
+
+test('AECT sans VIN : route exacte, plaque unique et identité complète du nouveau titulaire',()=>{
+ const data={typeDocumentSortie:'AECT',vehicule:{vin:'VF123456789012345',immatriculation:'AB-123-CD'},
+  nouveauTitulaire:{typePersonne:'PHYSIQUE',identite:{nomNaissance:'MARTIN',prenoms:'Léa Marie'}}};
+ const verify=(text:string,portal=true)=>verifyReceiptText(text,'SIV24-TEST',data,portal);
+ const page='AB-123-CD MARTIN Léa Marie';
+ verify(page);
+ verify('LEA MARIE, MARTIN AB 123 CD');
+ assert.throws(()=>verify(page,false));
+ for(const bad of ['AB-123-CD','AB-123-CD MARTIN LEA','AB-123-CD MARTIN LEA MARIELLE',
+  'XY-555-XY MARTIN LEA MARIE',page+' XY-555-XY',page+' SIV24-OTHER',page+' VF123456789012346'])
+  assert.throws(()=>verify(bad));
+ assert.throws(()=>verifyReceiptText(page,'SIV24-TEST',{...data,typeDocumentSortie:'CPI'},true));
+});

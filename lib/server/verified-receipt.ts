@@ -19,6 +19,25 @@ function identifiers(payload:unknown) {
  return {vins,plates};
 }
 
+// Some AECT receipts identify the new holder instead of printing the VIN.
+// Match complete adjacent names, never a partial surname or the old holder.
+function holderEvidence(content:string,payload:unknown){
+ const data=payload as {typeDocumentSortie?:string;nouveauTitulaire?:{
+  typePersonne?:string;identite?:{nomNaissance?:string;prenoms?:string};
+  adresse?:{codePostal?:string;ligne1?:string}
+ }};
+ const holder=data?.nouveauTitulaire;
+ if(data?.typeDocumentSortie!=='AECT'||holder?.typePersonne!=='PHYSIQUE')return null;
+ const words=(s:unknown)=>typeof s==='string'?s.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim():'';
+ const page=' '+words(content)+' ';
+ const has=(s:string)=>!!s&&page.includes(' '+s+' ');
+ const last=words(holder.identite?.nomNaissance),first=words(holder.identite?.prenoms);
+ const fullName=last.length>=2&&first.length>=2&&
+  (has(last+' '+first)||has(first+' '+last));
+ return {fullName,last:has(last),first:has(first),street:has(words(holder.adresse?.ligne1)),
+  postcode:has(words(holder.adresse?.codePostal)),vinLabel:has('VIN'),aect:has('CHANGEMENT DE TITULAIRE')};
+}
+
 // Require a single legible document, an exact supplier identity and independent
 // corroboration from the submitted vehicle. Scans without text stay pending.
 export async function assertReceipt(bytes:Buffer,reference:string,payload:unknown,exactPortal=false){
@@ -46,9 +65,11 @@ export function verifyReceiptText(page:string,reference:string,payload:unknown,e
    foundVin.size&&!matchVin||foundPlate.size&&!matchPlate);
  if(!conflict&&refs.size===1&&(matchVin||matchPlate))return;
  // Official certificates can omit the supplier's internal reference. Only
- // accept an exact job URL plus two independent matching vehicle identifiers.
+ // accept an exact job URL plus a plate and independent corroboration.
  if(!conflict&&exactPortal&&!refs.size&&matchPlate&&matchVin)return;
- console.warn(JSON.stringify({event:'komisio_siv24_check',readable:!!content.trim(),refs:refs.size,
+ const holder=holderEvidence(content,payload);
+ if(exactPortal&&!conflict&&!refs.size&&matchPlate&&!foundVin.size&&holder?.fullName)return;
+ console.warn(JSON.stringify({event:'komisio_siv24_check',exactPortal,holder,readable:!!content.trim(),refs:refs.size,
   conflict,matchVin,matchPlate,vinCount:foundVin.size,plateCount:foundPlate.size}));
  throw fail();
 }
