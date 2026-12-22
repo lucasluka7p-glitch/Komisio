@@ -83,7 +83,7 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       throw new HttpError(409,'Les deux titulaires semblent identiques. Vérifiez les noms avant de confirmer.');
     if(action.action==='provider'){
       const allowed=presidentSivOverrideKeys(draft.serviceId);if(Object.keys(action.values).some(k=>!allowed.includes(k)))throw new HttpError(400,'Champ fournisseur inconnu.');
-      const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
+      const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},...(action.values.prenoms!==undefined?{givenNamesEdited:true}:{}),userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
     }else if(action.action==='confirm_roles'){
       if(view.processing)throw new HttpError(409,'Attendez la fin de la lecture des pièces pour confirmer les rôles.');
       if(!view.ownership.required||!view.ownership.former||!view.ownership.next)throw new HttpError(400,'Renseignez l’ancien et le nouveau titulaire avant de confirmer l’ordre.');
@@ -122,8 +122,13 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       }
       const rebuilt=filesChanged?rebuildOcrSuggestions(draft.fields as Record<string,string>,draft.ocrState as OcrState,await tx.whatsAppFile.findMany({where:{draftId:id},orderBy:{createdAt:'asc'},select:{fieldKey:true,extraction:true}})):null;
       const baseFields=rebuilt?.fields||draft.fields as Record<string,string>;
-      const state = {...(rebuilt?.state||draft.ocrState||{}) as Record<string,Prisma.JsonValue>} as { automatic?: Record<string, string>; conflicts?: string[]; priorities?: Record<string, number>;geography?:unknown;providerAnswers?:Record<string,string> };
-      if(action.replaceBuyer){delete state.geography;state.providerAnswers=clearBuyerAnswers(providerAnswers(state));state.automatic=clearBuyerFields(state.automatic||{});state.priorities=Object.fromEntries(Object.entries(state.priorities||{}).filter(([k])=>!/^buyer|^deliveryAddress$/.test(k)));}
+      const state = {...(rebuilt?.state||draft.ocrState||{}) as Record<string,Prisma.JsonValue>} as { givenNamesEdited?:boolean; automatic?: Record<string, string>; conflicts?: string[]; priorities?: Record<string, number>;geography?:unknown;providerAnswers?:Record<string,string> };
+      if(action.replaceBuyer){delete state.givenNamesEdited;delete state.geography;state.providerAnswers=clearBuyerAnswers(providerAnswers(state));state.automatic=clearBuyerFields(state.automatic||{});state.priorities=Object.fromEntries(Object.entries(state.priorities||{}).filter(([k])=>!/^buyer|^deliveryAddress$/.test(k)));}
+      if(action.providerValues?.prenoms!==undefined){
+        // The bot also prompts for missing names during initial intake.
+        const existingNames=view.provider?.fields.find(field=>field.key==='prenoms')?.value;
+        if(!action.replaceBuyer&&existingNames&&draft.pendingFieldKey==='provider:prenoms')state.givenNamesEdited=true;
+      }
       const automatic = { ...state.automatic }; for (const key of Object.keys(action.fields)) delete automatic[key];
       const conflicts = (state.conflicts || []).filter(key => !(key in action.fields));
       const priorities = { ...state.priorities }; for (const key of Object.keys(action.fields)) delete priorities[key];

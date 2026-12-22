@@ -1,7 +1,7 @@
 import type { DocumentRole } from './document-extraction';
 import {includedDocument} from './document-matching';
 import {differentBuyer,buyerKeys} from './buyer-evidence';
-export const OCR_VERSION = 20;
+export const OCR_VERSION = 21;
 export function identityRoleForDocuments(keys: string[]): DocumentRole {
   const roles = keys.filter(key => ['buyer_identity', 'holder_identity', 'requester_identity'].includes(key));
   return roles.length === 1 ? roles[0] as DocumentRole : 'unknown';
