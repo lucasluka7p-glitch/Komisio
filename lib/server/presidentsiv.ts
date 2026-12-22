@@ -39,7 +39,7 @@ export async function queuePresidentSivDossier(tx:Prisma.TransactionClient,order
  const value=preparePresidentSiv({...order,fields},overrides);
  const exported=await tx.supplierMessage.findFirst({where:{status:{in:['SENT','SENDING','UNKNOWN']},dispatch:{orderId}}});
  const priorProvider=await tx.presidentSivSubmission.findFirst({where:{orderId,OR:[{attempts:{gt:0}},{externalReference:{not:null}}]}});
- const error=exported?'Ce dossier a déjà été transmis sur WhatsApp. Vérifiez le traitement avant tout transfert.':priorProvider?'Ce dossier possède déjà une transmission fournisseur. Vérifiez sa référence.':value.unsupportedReason||null;
+ const error=exported?'Ce dossier a déjà été transmis sur WhatsApp. Vérifiez le traitement avant tout transfert.':priorProvider?'Ce dossier possède déjà une transmission fournisseur. Vérifiez sa référence.':value.manualReview||value.unsupportedReason||null;
  await tx.presidentSivSubmission.create({data:{reference:`presidentsiv:${orderId}:config:${connection.configVersion}`,orderId,configVersion:connection.configVersion,sourceFields:fields,overrides,documentIds,...preparedData(value),status:error||value.missing.length||value.issues.length?'NEEDS_REVIEW':'PENDING',error}});
  return true;
 }
@@ -134,7 +134,7 @@ export async function savePresidentSivFields(submissionId:string,values:Record<s
   const overrides={...record(row.overrides),...values},value=preparePresidentSiv({...row.order,fields:row.sourceFields},overrides);
   const exported=await tx.supplierMessage.findFirst({where:{status:{in:['SENT','SENDING','UNKNOWN']},dispatch:{orderId:row.orderId}}});
   const priorProvider=await tx.presidentSivSubmission.findFirst({where:{orderId:row.orderId,id:{not:row.id},OR:[{attempts:{gt:0}},{externalReference:{not:null}}]}});
-  await tx.presidentSivSubmission.update({where:{id:row.id},data:{overrides,...preparedData(value),reviewRequired:false,version:{increment:1},status:exported||priorProvider||value.unsupportedReason||value.missing.length||value.issues.length?'NEEDS_REVIEW':'PENDING',error:exported?'Ce dossier a déjà été transmis sur WhatsApp. Vérifiez le traitement avant tout transfert.':priorProvider?'Ce dossier possède déjà une transmission fournisseur. Vérifiez sa référence.':value.unsupportedReason||null}});
+  await tx.presidentSivSubmission.update({where:{id:row.id},data:{overrides,...preparedData(value),reviewRequired:false,version:{increment:1},status:exported||priorProvider||value.manualReview||value.unsupportedReason||value.missing.length||value.issues.length?'NEEDS_REVIEW':'PENDING',error:exported?'Ce dossier a déjà été transmis sur WhatsApp. Vérifiez le traitement avant tout transfert.':priorProvider?'Ce dossier possède déjà une transmission fournisseur. Vérifiez sa référence.':value.manualReview||value.unsupportedReason||null}});
   await tx.auditLog.create({data:{actorId,action:'PRESIDENTSIV_SAVE_FIELDS',targetId:row.id,details:{fields:Object.keys(values)}}});
  });
 }
@@ -213,7 +213,7 @@ export async function processPresidentSivOutbox(){
   const row=claim.row;if(!row)return {configured:true,submitted:0};
   const value=prepared(row,row.order);
   if(!['PROCESSING','ACTION_REQUIRED'].includes(row.order.status)){await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{status:'CANCELLED',error:'Dossier clôturé avant sa transmission.',version:{increment:1}}});return {configured:true,submitted:0};}
-  if(!value.demarcheType||value.missing.length||value.issues.length||value.unsupportedReason){await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{...preparedData(value),status:'NEEDS_REVIEW',error:value.unsupportedReason||null,version:{increment:1}}});await recordSignal({kind:'provider_review',ref:'order:'+row.orderId});return {configured:true,submitted:0,needsReview:true};}
+  if(!value.demarcheType||value.missing.length||value.issues.length||value.unsupportedReason){await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{...preparedData(value),status:'NEEDS_REVIEW',error:value.manualReview||value.unsupportedReason||null,version:{increment:1}}});await recordSignal({kind:'provider_review',ref:'order:'+row.orderId});return {configured:true,submitted:0,needsReview:true};}
   const accounting=await api.accounting();
   if(accounting.status!==200){
    await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version},data:{status:'WAITING_BILLING',error:'Rattachement de facturation fournisseur indisponible. Les données sont conservées.',version:{increment:1}}});

@@ -1933,6 +1933,7 @@ function OrderWizard({
             <p className="muted">
               {service.id === "douane-suisse" ? service.description : "Les informations permettent à notre équipe de préparer le dossier."}
             </p>
+            {provider?.manualReview&&<p className="notice" role="status">{provider.manualReview}</p>}
             {provider&&<details className="web-review"><summary>Compléter à partir d’un message</summary>
               <p>Collez les informations complémentaires comme sur WhatsApp. Le site peut aussi vérifier les communes françaises et les codes postaux.</p>
               <label className="form-field">Informations complémentaires

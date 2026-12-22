@@ -42,3 +42,26 @@ test('CPI scanné avec colonnes et dates espacées',()=>{
  assert.equal(result.providerFields?.firstName,'LÉA MARIE');
  assert.equal(result.providerFields?.certificateIssueDate,'2025-12-15');
 });
+
+import {preparePresidentSiv} from '../lib/presidentsiv';
+import {providerCompletionPrompt} from '../lib/server/whatsapp-provider';
+test('le numéro d’ordre reste local au CPI WW, sans remplacer la formule SIV',()=>{
+ const source=extractDocumentFields(page).providerFields!;
+ assert.equal(source.cpiOrderNumber,'1234567890');
+ assert.equal(extractDocumentFields(page.replace('1234567890','12345678901')).providerFields?.cpiOrderNumber,'12345678901');
+ for(const serviceId of ['carte-grise','carte-grise-sans-ct']){
+  const order={number:1,serviceId,customerName:'Test',fields:source};
+  const ww=preparePresidentSiv(order);
+  assert.ok(ww.manualReview);
+  assert.equal(ww.demarcheType,null);
+  assert.deepEqual(ww.payload,{});
+  assert.equal(ww.fields.find(f=>f.key==='cpiOrderNumber')?.value,'1234567890');
+  assert.ok(!ww.fields.some(f=>f.key==='numeroFormule'));
+  assert.doesNotMatch(providerCompletionPrompt(ww),/formule|ancien titulaire/i);
+  const french=preparePresidentSiv(order,{immatriculation:'AB-123-CD'});
+  assert.equal(french.manualReview,undefined);
+  assert.ok(french.missing.includes('numeroFormule'));
+  assert.ok(preparePresidentSiv(order,{immatriculation:'AB-123-CD',numeroFormule:'1234567890'}).issues.some(i=>i.includes('2024AB12345')));
+  assert.equal(preparePresidentSiv({...order,serviceId:'ww'}).demarcheType,'WW');
+ }
+});

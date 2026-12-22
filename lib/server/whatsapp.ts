@@ -141,7 +141,7 @@ async function nextPrompt(id: string, userId: string) {
   const supplier=next?null:nextProviderField(view.provider);
   await db.whatsAppDraft.updateMany({ where: { id, status: 'OPEN' }, data: { pendingFieldKey: next?.key || (supplier?'provider:'+supplier.key:null) } });
   if(next)return `\n\n👉 Indiquez : ${whatsappFieldLabel(next.key,next.label)}${next.type==='date'?' (JJ/MM/AAAA)':''}.`;
-  if(supplier)return '\n\n'+providerCompletionPrompt(view.provider);
+  if(supplier)return '\n\n'+(view.provider?.manualReview?view.provider.manualReview+'\n':'')+providerCompletionPrompt(view.provider);
   if(view.missing.includes('Nom du client final'))return '\n\nIndiquez le client : /nom prénom et nom.';
   if(view.missing.some(label=>/^Document/.test(label)))return '\n\n/pieces pour voir les documents à fournir.';
   return '';
@@ -150,6 +150,16 @@ async function applyIntakeMessage(draftId:string,userId:string,text:string,allow
   if(/^(?:ok(?:ay)?|merci(?: beaucoup)?|d['’]accord|c['’]est bon)[.!\s]*$/i.test(text.trim()))return {fields:{},count:0,ambiguousNames:false,recognised:true,ignored:true};
   const view=await getWhatsAppDraft(draftId,userId),draft=view.draft;
   const definitions=z.array(fieldDefinition).parse(draft.service.fields),current=draft.fields as Record<string,string>;
+  // A stale formula prompt must not put a CPI serial in the VIN or formula.
+  if(view.provider?.manualReview&&allowPromptedValue){
+    const serial=/^((?:n(?:°|um[ée]ro)\s*d['’ ]ordre(?: du (?:certificat|cpi)(?: ww)?)?|(?:num[ée]ro de )?formule(?: du ci)?|cpi)\s*[:=]?\s*)?(\d{10,11})$/i.exec(text.trim());
+    const prompt=draft.pendingFieldKey||'';
+    const certificatePrompt=/(?:^|:)(?:numeroFormule|formulaNumber|cpiOrderNumber)$/.test(prompt);
+    if(serial&&(certificatePrompt||(!prompt.startsWith('edit:')&&(serial[1]||(!prompt&&!view.missing.length))))){
+      await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields:{},providerValues:{cpiOrderNumber:serial[2]}});
+      return {fields:{},count:1,recognised:true,ambiguousNames:false};
+    }
+  }
   // The field chosen via /modifier is authoritative. Never split a list
   // of given names into a presumed surname and given name.
   if(allowPromptedValue&&view.provider&&draft.pendingFieldKey?.startsWith('edit:provider:')&&!/[\n=]/.test(text)){
@@ -669,7 +679,7 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
     const prompt = await nextPrompt(draft.id, binding.userId);
     const completed=await getWhatsAppDraft(draft.id,binding.userId);
     if(!completed.missing.length&&!completed.processing&&(!completed.ownership.required||completed.ownership.confirmed)){
-      if(!draft.replacesOrderId&&await automaticWhatsAppEnabled())return;
+      if(!completed.provider?.manualReview&&!draft.replacesOrderId&&await automaticWhatsAppEnabled())return;
       const summary=await whatsappDraftSummary(draft.id,binding.userId,false,completed);
       await editWhatsAppDraft(draft.id,binding.userId,false,{action:'review',expectedVersion:completed.draft.version,expectedBillingMode:completed.pricing.directProcessing?'DIRECT':'PREPAID'});
       await reply(summary);return;

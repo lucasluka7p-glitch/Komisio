@@ -6,7 +6,7 @@ import { draftAction, editWhatsAppDraft, getWhatsAppDraft } from "@/lib/server/w
 function clientView(data:Awaited<ReturnType<typeof getWhatsAppDraft>>, guest:boolean) {
   if(!guest) return data;
   const {draft,provider,ownership,missing,processing,pricing}=data;
-  return {provider:provider?{fields:provider.fields}:null,ownership,missing,processing,
+  return {provider:provider?{fields:provider.fields,manualReview:provider.manualReview}:null,ownership,missing,processing,
     pricing:{fundedOrderNumber:pricing.fundedOrderNumber,priceCents:pricing.priceCents,requiresQuote:pricing.requiresQuote,directProcessing:pricing.directProcessing},
     draft:{id:draft.id,replacesOrderId:draft.replacesOrderId?'correction':null,number:draft.number,serviceId:draft.serviceId,status:draft.status,fields:draft.fields,
       customerName:draft.customerName,version:draft.version,reviewedVersion:draft.reviewedVersion,orderId:draft.orderId,

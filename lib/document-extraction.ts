@@ -14,7 +14,7 @@ export type DocumentExtraction = {
   providerConfidence?: Record<string, number>;
 };
 const providerExistingFieldKeys = ['registration', 'vin', 'formulaNumber', 'holderIdentity', 'holderAddress', 'fiscalPower', 'firstRegistration', 'buyerLastName', 'buyerFirstName', 'buyerBirthDate', 'buyerBirthPlace', 'deliveryAddress', 'lastName', 'firstName', 'birthDate'] as const;
-export const providerOcrFieldKeys = ['saleBuyerFullName','purchaseProfessionalName','purchaseProfessionalSiret','purchaseRegistration','purchaseVin','recordedBuyerLastName','recordedBuyerFirstName','recordedBuyerPersonType','recordedRegistration',...providerExistingFieldKeys, 'buyerPersonType', 'buyerSex', 'buyerBirthDepartment', 'buyerBirthCountry', 'holderSex', 'holderBirthPlace', 'holderBirthDepartment', 'holderBirthCountry', 'certificateIssueDate', 'holderPersonType', 'oldCoHolderCount', 'marque', 'nomCommercial', 'tvv', 'categorieCe', 'genreNational', 'energie', 'carrosserieCe', 'carrosserieNational', 'cylindree', 'puissanceNette', 'ptTechnique', 'ptac', 'ptra', 'ptEnService', 'ptav', 'placesAssises', 'placesDebout', 'numeroReception', 'niveauSonore', 'vitesseMoteur', 'co2'] as const;
+export const providerOcrFieldKeys = ['cpiOrderNumber','saleBuyerFullName','purchaseProfessionalName','purchaseProfessionalSiret','purchaseRegistration','purchaseVin','recordedBuyerLastName','recordedBuyerFirstName','recordedBuyerPersonType','recordedRegistration',...providerExistingFieldKeys, 'buyerPersonType', 'buyerSex', 'buyerBirthDepartment', 'buyerBirthCountry', 'holderSex', 'holderBirthPlace', 'holderBirthDepartment', 'holderBirthCountry', 'certificateIssueDate', 'holderPersonType', 'oldCoHolderCount', 'marque', 'nomCommercial', 'tvv', 'categorieCe', 'genreNational', 'energie', 'carrosserieCe', 'carrosserieNational', 'cylindree', 'puissanceNette', 'ptTechnique', 'ptac', 'ptra', 'ptEnService', 'ptav', 'placesAssises', 'placesDebout', 'numeroReception', 'niveauSonore', 'vitesseMoteur', 'co2'] as const;
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toUpperCase();
 const tidy = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 const labelLike = /^(?:[A-Z](?:\.?\d[A-Z]?)?[\s.:|)]|NOM\b|PRENOMS?\b|DATE\b|LIEU\b|ADRESSE\b|SEXE\b|TAILLE\b|NATIONALITE\b|SIGNATURE\b|NUMERO\b|N[°O]\b|CODE POSTAL\b|COMMUNE\b|CARTE\b|AUTORITE\b|VALIDIT|NE[ (]|DELIVR)/;
@@ -202,6 +202,9 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     put('registration',plates);
     put('vin',vins);
     const header=tidy(page).split(/PERIODE DE VALIDITE|ATTRIBUE A|\(H\)/)[0];
+    if(/NUMERO D[' ]ORDRE DU CERTIFICAT/.test(header)){
+      putProvider('cpiOrderNumber',header.match(/\b\d{10,11}\b/g)||[]);
+    }
     const dates=header.replace(/ ?\/ ?/g,'/').match(/\b\d{2}\/\d{2}\/\d{4}\b/g)||[];
     if(dates.length===2&&/DATE DU CPI[\s\S]*DATE DE (?:1|PREMIERE)/.test(header)){
       putProvider('certificateIssueDate',[dates[0]],isoDate);

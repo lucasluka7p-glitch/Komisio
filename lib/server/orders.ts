@@ -176,7 +176,7 @@ export async function createOrder(
       const settings=await tx.workflowSettings.findUnique({where:{id:'platform'}});
       if(settings?.processingDestination!=='PRESIDENTSIV')throw new HttpError(409,'Le formulaire a changé. Actualisez la page.');
       siteProvider=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.name,customerName:'',fields:{}},siteAnswers);
-      if(siteProvider.unsupportedReason||!siteProvider.demarcheType||siteProvider.issues.length||siteProvider.missing.length)
+      if(siteProvider.unsupportedReason||(!siteProvider.demarcheType&&!siteProvider.manualReview)||siteProvider.issues.length||siteProvider.missing.length)
         throw new HttpError(400,siteProvider.unsupportedReason||siteProvider.issues[0]||'Des informations du dossier restent à compléter.');
       const visible=new Set(siteProvider.fields.map(field=>field.key));
       if(Object.keys(siteAnswers).some(key=>!visible.has(key)))throw new HttpError(400,'Une réponse ne correspond plus à la démarche.');
@@ -191,6 +191,7 @@ export async function createOrder(
       input={...input,fields:values,customerName:providerCustomerName(siteProvider,1).replace(/^Dossier 1$/,'Dossier en ligne'),customerEmail:undefined};
     }
     const provider=draft?await prepareWhatsAppProvider(tx,draft):siteProvider;
+    if(channel?.automatic&&provider?.manualReview)throw new HttpError(409,provider.manualReview);
     if(provider&&(provider.missing.length||provider.issues.length))throw new HttpError(409,'Complétez les informations fournisseur dans WhatsApp avant de valider.');
     if(draft?.replacesOrderId&&provider)input={...input,fields:correctedFields(service.fields,input.fields,provider)};
     const rule = await tx.clientServicePrice.findUnique({ where: { userId_serviceId: { userId, serviceId: service.id } } });
@@ -277,12 +278,12 @@ export async function createOrder(
           create: {
             status:direct?'PROCESSING':tariff.requiresQuote ? "AWAITING_QUOTE" : "AWAITING_PAYMENT",
             actorId: userId,
-            note:direct?'Dossier déposé en traitement direct, sans devis ni paiement demandé.':tariff.requiresQuote ? "Dossier déposé pour devis. Aucun paiement demandé." : "Dossier créé.",
+            note:provider?.manualReview|| (direct?'Dossier déposé en traitement direct, sans devis ni paiement demandé.':tariff.requiresQuote ? "Dossier déposé pour devis. Aucun paiement demandé." : "Dossier créé."),
           },
         },
       },
     });
-    if(direct){await queueAdmins(tx,`📋 Nouveau dossier #${order.number} (${service.name}) en traitement direct.`);await queueProcessingDossier(tx,order.id);}
+    if(direct){await queueAdmins(tx,provider?.manualReview?('📋 Dossier WW #'+order.number+' à vérifier manuellement dans Komisio.'):`📋 Nouveau dossier #${order.number} (${service.name}) en traitement direct.`);await queueProcessingDossier(tx,order.id);}
     else if (tariff.requiresQuote) await queueAdmins(tx, `📋 Nouveau dossier #${order.number} (${service.name}) à étudier pour devis.`);
     else if (input.paymentMethod === "WALLET") await reserveOrderWallet(tx, order.id, true);
     return tx.order.findUniqueOrThrow({

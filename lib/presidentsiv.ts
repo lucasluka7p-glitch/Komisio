@@ -5,7 +5,7 @@ import {suggestProviderValues} from './provider-inference';
  * Missing identities, dates, civilité and co-owner choices are not invented.
  */
 export type PresidentSivField = {key:string;label:string;type:'text'|'date'|'select';value:string;required:boolean;options?:{value:string;label:string}[]};
-export type PresidentSivPrepared = {demarcheType:string|null;clientName:string;payload:Record<string,unknown>;fields:PresidentSivField[];missing:string[];issues:string[];unsupportedReason?:string};
+export type PresidentSivPrepared = {demarcheType:string|null;clientName:string;payload:Record<string,unknown>;fields:PresidentSivField[];missing:string[];issues:string[];manualReview?:string;unsupportedReason?:string};
 type Order = {number:number;serviceId:string;customerName:string;serviceName?:string;fields:unknown};
 type Contract = 'CTVO_SIV_PRO'|'DA'|'CESSION'|'NONGAGE'|'WW'|'ECRA'|'MODIF'|'VE'|'ADR'|'FIV'|'IMMAT_NEUF';
 export const PRESIDENTSIV_SERVICE_MAP:Readonly<Record<string,{demarcheType:Contract;label:string}>> = {
@@ -47,6 +47,12 @@ const KEYS:Record<Contract,readonly string[]>={
  IMMAT_NEUF:['reception','numeroSerie','confirmerNumeroSerie','marque','typeVarianteVersion','couleurNuance','vehiculeAgricole','plusieursEtapes','numeroCnit','numeroReception',...newTechnical,'typePersonne',...identityKeys,'raisonSociale','siret',...addressKeys],
 };
 KEYS.ECRA=[...KEYS.CTVO_SIV_PRO,'ecraType','ecraRaisonSociale','ecraSiret',...identityKeys.map(k=>'ecra'+k[0].toUpperCase()+k.slice(1))];
+// The provisional certificate's serial is local evidence only, never a SIV formula.
+KEYS.CTVO_SIV_PRO=[...KEYS.CTVO_SIV_PRO,'cpiOrderNumber'];
+export const wwReview='Plaque WW provisoire. Aucun numéro de formule à fournir. Après confirmation, l’équipe vérifiera le dossier dans Komisio avant toute démarche auprès du fournisseur.';
+export function provisionalPlate(plate:string){
+ return /^WW\d{3}[A-Z]{2}$/.test(upper(plate).replace(/[ -]/g,''));
+}
 export function presidentSivOverrideKeys(serviceId:string):readonly string[]{return KEYS[PRESIDENTSIV_SERVICE_MAP[serviceId]?.demarcheType]||[];}
 const text=(value:string)=>value.normalize('NFC').replace(/[\p{Cf}\u0000-\u001f\u007f]/gu,' ').replace(/\s+/g,' ').trim();
 const upper=(value:string)=>text(value).toUpperCase();
@@ -157,8 +163,12 @@ function identity(b:Builder,co=false,ww=false):Record<string,unknown>{
  const date=isoDate(dateNaissance);if(date&&date>new Date().toISOString().slice(0,10))b.issues.push(prefix+'Date de naissance : la date ne peut pas être future.');const wireDate=ww?(date?`${date.slice(8)}/${date.slice(5,7)}/${date.slice(0,4)}`:dateNaissance):date;
  return {civilite,nomNaissance,...(ww?{prenom:prenoms}:{prenoms}),nomUsage:nullable(nomUsage),dateNaissance:wireDate,lieuNaissanceCommune:commune,lieuNaissanceDepartement:foreign==='false'?nullable(department):null,lieuNaissancePays:foreign==='false'?'France':nullable(country)};
 }
-function cg(b:Builder):Record<string,unknown>{
- const {registration,kind,vin}=vehicle(b),oldType=b.select('ancienType','Type de l’ancien titulaire',true,personOptions),oldName=upper(b.field('ancienNom','Identité de l’ancien titulaire',true)),oldSiret=oldType==='MORALE'?b.pattern('ancienSiret','SIRET de l’ancien titulaire',false,/^\d{14}$/,'14 chiffres attendus'):'',ci=certificate(b,kind,'numeroFormule','dateEmissionCertificat','CTVO');
+function cg(b:Builder,provisional=false):Record<string,unknown>{
+ const {registration,kind,vin}=vehicle(b),oldType=b.select('ancienType','Type de l’ancien titulaire',!provisional,personOptions),oldName=upper(b.field('ancienNom','Identité de l’ancien titulaire',!provisional)),oldSiret=oldType==='MORALE'?b.pattern('ancienSiret','SIRET de l’ancien titulaire',false,/^\d{14}$/,'14 chiffres attendus'):'',ci=provisional?{numeroFormule:null,dateCi:null}:certificate(b,kind,'numeroFormule','dateEmissionCertificat','CTVO');
+ if(provisional){
+  b.pattern('cpiOrderNumber','Numéro d’ordre du CPI WW',false,/^\d{10,11}$/,'10 ou 11 chiffres attendus');
+  b.date('dateEmissionCertificat','Date du CPI',false);
+ }
  const newType=b.select('nouveauType','Type du nouveau titulaire',true,personOptions),identite=newType==='PHYSIQUE'?identity(b):null,raisonSociale=newType==='MORALE'?upper(b.field('raisonSociale','Raison sociale du nouveau titulaire',true)):'',siret=newType==='MORALE'?b.pattern('siret','SIRET du nouveau titulaire',true,/^\d{14}$/,'14 chiffres attendus'):'';
  const adresse={etage:nullable(b.field('adresseEtage','Étage, escalier, appartement')),immeuble:nullable(b.field('adresseImmeuble','Immeuble, résidence')),ligne1:b.field('adresseLigne1','Adresse du nouveau titulaire',true),codePostal:b.pattern('adresseCodePostal','Code postal',true,/^\d{5}$/,'5 chiffres attendus'),ville:upper(b.field('adresseVille','Ville',true)),pays:'France'};
  const co=b.select('cotitulaireKind','Cotitulaire du nouveau dossier',true,[{value:'absent',label:'Aucun cotitulaire'},...personOptions]);let cotitulaire:Record<string,unknown>={typePersonne:co};
@@ -225,6 +235,10 @@ export function preparePresidentSiv(order:Order,overrides:Record<string,string>=
  for(const [key,value]of Object.entries(overrides)){if(!allowed.has(key)){if(['CTVO_SIV_PRO','ECRA'].includes(mapping.demarcheType)&&['marque','modele'].includes(key))continue;b.issues.push(`Champ fournisseur inconnu : ${text(key)}.`);continue;}if(typeof value!=='string'){b.issues.push(`Le champ ${key} doit être un texte.`);continue;}b.values[key]=value;}
  b.issues.push(...suggestProviderValues(b.values,mapping.demarcheType));
  const builders:Record<Contract,(b:Builder)=>Record<string,unknown>>={CTVO_SIV_PRO:cg,DA:da,CESSION:cession,WW:ww,NONGAGE:nongage,ECRA:ecra,ADR:adr,VE:ve,FIV:fiv,MODIF:modif,IMMAT_NEUF:newVehicle};
+ if(mapping.demarcheType==='CTVO_SIV_PRO'&&provisionalPlate(b.values.immatriculation||'')){
+  cg(b,true);
+  return {demarcheType:null,manualReview:wwReview,clientName,payload:{},fields:b.fields,missing:[...new Set(b.missing)],issues:b.issues};
+ }
  const payload=builders[mapping.demarcheType](b);
  return {demarcheType:mapping.demarcheType,clientName,payload:b.missing.length||b.issues.length?{}:payload,fields:b.fields,missing:[...new Set(b.missing)],issues:[...new Set(b.issues)]};
 }

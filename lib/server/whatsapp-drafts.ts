@@ -164,6 +164,7 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
   if (view.draft.status === 'SUBMITTING' && view.draft.updatedAt.getTime() < Date.now() - 5 * 60000) await db.whatsAppDraft.updateMany({ where: { id, status: 'SUBMITTING', version }, data: { status: 'OPEN' } });
   const current = await db.whatsAppDraft.findUniqueOrThrow({ where: { id } });
   assertEditable(current, version);
+  if(automatic&&view.provider?.manualReview)throw new HttpError(409,view.provider.manualReview);
   if (view.draft.reviewedVersion !== version || !view.draft.reviewSnapshot) throw new HttpError(409, 'Consultez /voir puis confirmez /valider après avoir vérifié chaque donnée.');
   if(view.ownership.required&&!view.ownership.confirmed)throw new HttpError(409,'Confirmez l’ordre des titulaires avant l’envoi.');
   if (view.missing.length) throw new HttpError(400, `À compléter : ${view.missing.join(' ; ')}`);
@@ -215,6 +216,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
   const count=draft.files.filter(includedDocument).length;
   const lines = [`📋 *Dossier #${draft.number} · ${whatsappServiceName(draft.serviceId,draft.service.name)}*`,`${count} document${count===1?'':'s'} · ${view.pricing.fundedOrderNumber?'Règlement conservé':view.pricing.directProcessing?'Traitement direct':view.pricing.requiresQuote?'Sur devis':euro(view.pricing.priceCents)}`,''];
   if(view.processing)return lines.concat('⏳ Lecture en cours. Le récapitulatif arrive dès la fin.').join('\n');
+  if(view.provider?.manualReview)lines.push(view.provider.manualReview);
   if(view.ownership.required&&!view.ownership.confirmed)
     lines.push(ownershipPrompt(view.ownership,draft.number,draft.version),'');
   if((draft.ocrState as {vehicleMismatch?:boolean}).vehicleMismatch)lines.push('⚠️ Pièce d’un autre véhicule refusée. Vérifiez la plaque. /reprendre pour continuer ce dossier.');
@@ -246,7 +248,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
     }
     }
     if(details&&view.missing.length)lines.push('',`À compléter : ${view.missing.slice(0,3).join(' · ')}${view.missing.length>3?'…':''}`);
-    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', !draft.replacesOrderId&&await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.fundedOrderNumber||view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
+    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', !view.provider?.manualReview&&!draft.replacesOrderId&&await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.fundedOrderNumber||view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
   }
   if(view.pricing.fundedOrderNumber)lines.push('Renvoi du dossier #'+view.pricing.fundedOrderNumber+' sans nouveau débit.');
   else if(draft.replacesOrderId)lines.push('Correction · Le renvoi remplace le dossier précédent après son refus ou son retrait confirmé.');

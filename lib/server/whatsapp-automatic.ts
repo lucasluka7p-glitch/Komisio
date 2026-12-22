@@ -32,7 +32,7 @@ export async function automaticallySubmitWhatsAppDraft(draftId?:string){
  if(latest&&Date.now()-latest.createdAt.getTime()<1500)return false;
  const view=await getWhatsAppDraft(draft.id,draft.userId);
  if(view.processing)return false;
- if(view.missing.length||view.ownership.required&&!view.ownership.confirmed){await db.whatsAppDraft.updateMany({where:{id:draft.id,status:'OPEN',version:draft.version},data:{autoCheckVersion:draft.version}});return false;}
+ if(view.provider?.manualReview||view.missing.length||view.ownership.required&&!view.ownership.confirmed){await db.whatsAppDraft.updateMany({where:{id:draft.id,status:'OPEN',version:draft.version},data:{autoCheckVersion:draft.version}});return false;}
  try{
   await editWhatsAppDraft(draft.id,draft.userId,false,{action:'review',expectedVersion:draft.version,expectedBillingMode:'DIRECT'});
   const result=await submitWhatsAppDraft(draft.id,draft.version,draft.userId,false,true);

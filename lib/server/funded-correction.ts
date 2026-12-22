@@ -53,15 +53,15 @@ export async function retryFundedOrder(tx:Prisma.TransactionClient,id:string,ver
     draftId:id,previousReference:row.externalReference,previousStatus:row.externalStatus,previousAttempts:row.attempts,version:row.version
   }}});
   await tx.presidentSivSubmission.update({where:{id:row.id,version:row.version},data:{
-    status:'PENDING',version:{increment:1},clientName:('KOMISIO-'+order.number+' · '+customerName).slice(0,80),
+    status:provider.manualReview?'NEEDS_REVIEW':'PENDING',version:{increment:1},clientName:('KOMISIO-'+order.number+' · '+customerName).slice(0,80),
     sourceFields:provider.sourceFields,overrides:provider.resolvedOverrides,documentIds,
     payload:provider.payload as Prisma.InputJsonObject,demarcheType:provider.demarcheType,
-    missing:[],issues:[],reviewRequired:false,attempts:0,lockedAt:null,error:null,submittedAt:null,
+    missing:[],issues:[],reviewRequired:false,attempts:0,lockedAt:null,error:provider.manualReview||null,submittedAt:null,
     externalReference:null,externalStatus:null,externalError:null,responseHttpStatus:null,responseCode:null,
     lastSyncedAt:null,nextSyncAt:null,syncError:null,feedbackState:{},supplierAmountCents:null,
   }});
   await tx.order.update({where:{id:order.id},data:{fields,customerName,status:'PROCESSING',
-    events:{create:{actorId:draft.userId,status:'PROCESSING',note:'Dossier corrigé et remis en file. Règlement initial conservé.'}}}});
+    events:{create:{actorId:draft.userId,status:'PROCESSING',note:provider.manualReview||'Dossier corrigé et remis en file. Règlement initial conservé.'}}}});
   await tx.whatsAppDraft.update({where:{id},data:{status:'SUBMITTED',orderId:order.id,replacesOrderId:null}});
   return order.id;
 }

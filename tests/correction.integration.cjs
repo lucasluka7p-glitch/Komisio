@@ -22,6 +22,25 @@ async function run(){
  const binding=await db.whatsAppBinding.create({data:{phone:randomUUID(),conversation:randomUUID(),userId,lastInboundAt:new Date()}});
  const serviceId='carte-grise';
  await db.service.upsert({where:{id:serviceId},update:{},create:{id:serviceId,name:'Carte grise',category:'test',description:'test',slug:'test',priceCents:6000,turnaround:'test',fields:[{key:'buyerFirstName',label:'Prénoms',type:'text',required:true}],requiredDocuments:[]}});
+ // A CPI serial entered after an old formula prompt must be retained for human review.
+ const {numeroFormule,ancienType,ancienNom,...buyer}=answers;
+ const provisional={...buyer,immatriculation:'WW-123-AB'};
+ const ww=await db.whatsAppDraft.create({data:{bindingId:binding.id,userId,serviceId,sourceMessageId:randomUUID(),
+   ocrState:{providerAnswers:provisional},pendingFieldKey:'provider:numeroFormule'}});
+ const summary=await message('1234567890');
+ assert.match(summary,/CPI WW.*1234567890/);
+ assert.match(summary,/valider/);
+ assert.doesNotMatch(summary,/2024AB12345|transmission automatique/);
+ assert.equal(await automaticallySubmitWhatsAppDraft(ww.id),false);
+ await message('valider');
+ const manual=await db.presidentSivSubmission.findFirstOrThrow({where:{order:{number:ww.number}}});
+ assert.equal(manual.status,'NEEDS_REVIEW');
+ assert.equal(manual.attempts,0);
+ assert.equal(manual.overrides.cpiOrderNumber,'1234567890');
+ assert.deepEqual(manual.payload,{});
+ const site=await require('../lib/server/orders.ts').createOrder(userId,{serviceId,customerName:'Test',fields:{},documentIds:[],paymentMethod:'WALLET',idempotencyKey:randomUUID()},undefined,{...provisional,cpiOrderNumber:'1234567890'});
+ assert.equal((await db.presidentSivSubmission.findFirstOrThrow({where:{orderId:site.id}})).status,'NEEDS_REVIEW');
+ console.log('CPI WW confirmé sur WhatsApp et Komisio, en vérification manuelle sans transmission.');
  const original=await db.order.create({data:{serviceId,userId,serviceName:'Carte grise',billingMode:'DIRECT',priceCents:0,customerName:'EXEMPLE Alice',fields:{buyerFirstName:'Alice'},formSnapshot:{siteAnswers:answers},status:'ACTION_REQUIRED',idempotencyKey:randomUUID(),presidentSivSubmissions:{create:{reference:randomUUID(),configVersion:1,status:'SUBMITTED',externalReference:randomUUID(),externalStatus:'REFUSED',attempts:1,clientName:'Test',payload:{}}}}});
  await assert.rejects(prepareWhatsAppCorrection({userId:'other'},original.number),/introuvable/);
  const paid=await db.order.create({data:{serviceId,userId,serviceName:'Carte grise',billingMode:'PREPAID',paidAt:new Date(),priceCents:6000,customerName:'EXEMPLE Alice',fields:{buyerFirstName:'Alice'},formSnapshot:{siteAnswers:answers},status:'ACTION_REQUIRED',idempotencyKey:randomUUID(),presidentSivSubmissions:{create:{reference:randomUUID(),configVersion:1,status:'SUBMITTED',externalReference:randomUUID(),externalStatus:'REFUSED',attempts:1,clientName:'Test',payload:{}}}}});
