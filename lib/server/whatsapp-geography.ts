@@ -44,7 +44,7 @@ export async function enrichWhatsAppGeography(id:string,actorId?:string){
   const town=place?await birthCommune(place,department||undefined):null;
   if(!town&&department&&reference.candidates.length)issues.push('Département de naissance : cette commune correspond au '+[...new Set(reference.candidates.map(c=>c.codeDepartement))].join(' ou ')+'. Corrigez le département ou la ville.');
   if(town){
-   suggestions.lieuNaissanceCommune=town.nom;suggestions.lieuNaissanceDepartement=town.codeDepartement;suggestions.neEtranger='false';
+   suggestions.lieuNaissanceCommune=town.nom;suggestions.lieuNaissanceDepartement=town.codeDepartement;suggestions.neEtranger='false';suggestions.lieuNaissancePays='France';
    if(Object.hasOwn(manual,'lieuNaissanceCommune'))manual.lieuNaissanceCommune=town.nom;
    if(fields.buyerBirthPlace&&geographicName(fields.buyerBirthPlace.replace(/\s*\([^)]*\)\s*$/,''))===geographicName(town.nom)||recoveredFrom)fields.buyerBirthPlace=town.nom;
   }else if(department){suggestions.lieuNaissanceDepartement=department;suggestions.neEtranger='false';}
@@ -55,12 +55,17 @@ export async function enrichWhatsAppGeography(id:string,actorId?:string){
   if(!place||scopedValues[key('neEtranger')]==='true'||country&&!/^(?:france|fr|fra)$/i.test(country))continue;
   const department=await departmentFromInput(scopedValues[key('lieuNaissanceDepartement')]||''),town=await birthCommune(place,department||undefined);
   if(town){
-   suggestions[key('lieuNaissanceCommune')]=town.nom;suggestions[key('lieuNaissanceDepartement')]=town.codeDepartement;suggestions[key('neEtranger')]='false';
+   suggestions[key('lieuNaissanceCommune')]=town.nom;suggestions[key('lieuNaissanceDepartement')]=town.codeDepartement;suggestions[key('neEtranger')]='false';suggestions[key('lieuNaissancePays')]='France';
    if(manual[key('lieuNaissanceCommune')])manual[key('lieuNaissanceCommune')]=town.nom;
   }
  }
  const source=mergeProviderSources(fields,draft.files),prepared=preparePresidentSiv({...draft,fields:source},{...suggestions,...manual});
  const values=Object.fromEntries(prepared.fields.map(f=>[f.key,f.value]));
+ if(allowed.includes('adresseVille')&&values.adresseCodePostal&&!values.adresseVille){
+  const rows=await communesByPostcode(values.adresseCodePostal);
+  const names=[...new Set(rows.map(r=>r.nom.toUpperCase()))];
+  if(names.length===1)suggestions.adresseVille=names[0];
+ }
  if(allowed.includes('adresseVille')&&values.adresseVille&&values.adresseCodePostal){
   const town=await addressCommune(values.adresseVille,values.adresseCodePostal);
   if(town){

@@ -1,4 +1,4 @@
-import { parisBirthDistrict } from '../paris-arrondissement';
+import { frenchBirthDistrict } from '../paris-arrondissement';
 /** Public official geography only: never send names, birth dates or documents. */
 export type FrenchCommune={nom:string;code:string;codeDepartement:string;codesPostaux:string[]};
 type Department={nom:string;code:string};
@@ -50,7 +50,7 @@ export async function communesByPostcode(postcode:string){
 }
 export async function birthReference(input:string){
  const raw=input.replace(/\s*\((?:\d{2,3}|2[AB])\)\s*$/i,'').trim();
- const paris=parisBirthDistrict(raw);if(paris)return {available:true,candidates:[paris]};
+ const district=frenchBirthDistrict(raw);if(district)return {available:true,candidates:[district]};
  if(!/^[\p{L}\p{M}\s'’().-]{2,100}$/u.test(raw))return {available:true,candidates:[] as FrenchCommune[]};
  const rows=await get('/communes?'+new URLSearchParams({nom:raw,fields:'nom,code,codeDepartement,codesPostaux',limit:'100'}));
  if(!rows||rows.length>=100)return {available:false,candidates:[] as FrenchCommune[]};

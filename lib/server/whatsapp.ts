@@ -4,7 +4,7 @@ import {recordDeduplicatedSignal,recordSignal} from './operations-signals';
 import {classifyWhatsAppJobLane,classifyWhatsAppMessageType,recordWhatsAppSlowSignal,selectEligibleWhatsAppJobs,whatsappOcrQueue,type WhatsAppJobLane} from './whatsapp-ocr-queue';
 import {buyerFragment, buyerNameMatch, consolidateBuyerFragments} from '../whatsapp-buyer-fragments';
 import { registrationPacket } from '../whatsapp-registration-packet';
-import {excludedDocument,includedDocument} from '../document-matching';
+import {excludedDocument,includedDocument,supportingDocument} from '../document-matching';
 import {depositLink} from './whatsapp-deposit-token';
 import {classifyWhatsAppDeliveryError,WHATSAPP_MAX_RETRY_ATTEMPTS,whatsappDeliveryFailure,whatsappQuarantineFailure} from '../whatsapp-delivery';
 import {prepareWhatsAppCorrection} from './whatsapp-correction';
@@ -12,7 +12,7 @@ import {automaticallySubmitWhatsAppDraft} from './whatsapp-automatic';
 import {automaticWhatsAppEnabled} from './workflow';
 import {whatsappAssistance} from '../whatsapp-guide';
 import {feedbackState,isProviderFailure} from '../provider-feedback';
-import {clearBuyerFields,clearBuyerAnswers,differentBuyer,buyerKeys} from '../buyer-evidence';
+import {clearBuyerFields,clearBuyerAnswers,differentBuyer,buyerKeys,matchesSaleBuyerFullName} from '../buyer-evidence';
 import {normalizePacketAddress} from './packet-address';
 import {enrichWhatsAppVehicle} from './provider-lookup';
 import { Prisma, type WhatsAppBinding, type WhatsAppInbound } from '@prisma/client';
@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { db, serializable } from './db';
 import { HttpError } from './http';
 import { storeFile, loadFile, removeFile, fileMime, videoMime, MAX_FILE_BYTES } from './storage';
-import { whatsappCommand, whatsappHelp, whatsappPhone, whatsappServiceHelp, whatsappDocumentHelp, whatsappDefinition, whatsappFieldLabel, whatsappFieldValue, whatsappServiceName, whatsappDirectHelp,whatsappAutomaticHelp,whatsappVehicleDocumentChoice } from '../whatsapp';
+import { whatsappCommand, whatsappHelp, whatsappPhone, whatsappServiceHelp, whatsappDocumentHelp, whatsappDefinition, whatsappFieldLabel, whatsappFieldValue, whatsappServiceName, whatsappDirectHelp,whatsappAutomaticHelp,whatsappVehicleDocumentChoice, parseMediaCaptionCommand, canAutoSwitchDraftProcedure } from '../whatsapp';
 import { whatsappConfigured, whatsappTransport, downloadWhatsAppMedia, sendWhatsAppText } from './whatsapp-transport';
 import { whatsappDraftSummary, getWhatsAppDraft, editWhatsAppDraft } from './whatsapp-drafts';
 import { analyzeWhatsAppFile, reprocessWhatsAppFile, queueDraftReprocessing, extractionPriorities } from './whatsapp-ocr';
@@ -384,8 +384,8 @@ async function takeEarlyBuyer(binding:WhatsAppBinding,draftId:string,explicit=fa
   const expectedNames=[early.buyerLastName+' '+early.buyerFirstName,early.buyerFirstName+' '+early.buyerLastName].map(comparableBuyer);
   const conflicts=[fields,...files].some(source=>['buyerLastName','buyerFirstName','buyerBirthDate'].some(k=>source[k]&&early[k]&&comparableBuyer(source[k])!==comparableBuyer(early[k])));
   if(conflicts){await clear();return 'ambiguous';}
-  const nameConfirmed=files.some(file=>buyerNameMatch(file,early)||file.fullName&&expectedNames.includes(comparableBuyer(file.fullName)));
-  const otherFullName=files.some(file=>file.fullName&&!expectedNames.includes(comparableBuyer(file.fullName)));
+  const nameConfirmed=files.some(file=>buyerNameMatch(file,early)||(file.fullName&&(expectedNames.includes(comparableBuyer(file.fullName))||matchesSaleBuyerFullName(early,file.fullName))));
+  const otherFullName=files.some(file=>file.fullName&&!expectedNames.includes(comparableBuyer(file.fullName))&&!matchesSaleBuyerFullName(early,file.fullName));
   if(!explicit&&(!nameConfirmed||otherFullName))return 'awaiting';
   if(early.deliveryAddress)early.deliveryAddress=await normalizePacketAddress(early.deliveryAddress);
   const allowed=z.array(fieldDefinition).parse(draft.service.fields);
@@ -430,11 +430,10 @@ async function openDetectedRegistration(binding:WhatsAppBinding,job:WhatsAppInbo
 async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound) {
   const message = job.payload as unknown as IntakeMedia;
   const media=message.type!=='text';
-  let caption=message.text?.trim()||'',command=whatsappCommand(caption);
-  if(media&&caption.includes('\n')){
-    const [first,...rest]=caption.split(/\r?\n/),start=whatsappCommand(first);
-    if(start?.command==='start'){command=start;caption=rest.join('\n').trim();}
-  }
+  const rawCaption=message.text?.trim()||'';
+  const parsedCaption=media?parseMediaCaptionCommand(rawCaption):{command:whatsappCommand(rawCaption),remainingCaption:rawCaption};
+  let caption=parsedCaption.remainingCaption,command=parsedCaption.command;
+  let switchedServiceLabel='';
   const reply = (text: string, suffix = 'reply', documentId?: string, quote?:{orderId:string;version:number}) => queueWhatsAppReply(binding, `${job.id}:${suffix}`, text, documentId,quote);
   if (job.id.startsWith('deposit:')) {
     const id = (job.payload as {depositDraftId?:string}).depositDraftId;
@@ -496,7 +495,47 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     const previous = await db.whatsAppDraft.findUnique({ where: { sourceMessageId: job.id } });
     let draft = previous || await activeDraft(binding);
     const alreadyOpen = !!draft;
-    if (draft && draft.serviceId !== command.serviceId) { await reply('Un dossier est déjà ouvert.\n/voir pour le reprendre · /annuler pour changer.'); return; }
+    if (draft && draft.serviceId !== command.serviceId) {
+      if (command.serviceId && canAutoSwitchDraftProcedure(draft, command.serviceId)) {
+        const targetService = await db.service.findFirst({ where: { id: command.serviceId, active: true } });
+        if (!targetService) throw new HttpError(404, 'Prestation indisponible.');
+        const targetDocs = z.array(documentDefinition).parse(targetService.requiredDocuments);
+        const allowedDocKeys = new Set(targetDocs.map(d => d.key));
+        const existingFiles = await db.whatsAppFile.findMany({ where: { draftId: draft.id }, orderBy: { createdAt: 'asc' } });
+        const fromServiceId = draft.serviceId;
+        draft = await serializable(async tx => {
+          for (const file of existingFiles) {
+            if (!file.fieldKey || file.fieldKey === excludedDocument.key || file.fieldKey === supportingDocument.key || allowedDocKeys.has(file.fieldKey)) continue;
+            const remapped = file.detectedKeys.find(k => allowedDocKeys.has(k)) || supportingDocument.key;
+            await tx.whatsAppFile.update({ where: { id: file.id }, data: { fieldKey: remapped } });
+            if (file.documentId) await tx.document.updateMany({ where: { id: file.documentId, ownerId: binding.userId, orderId: null }, data: { fieldKey: remapped } });
+          }
+          const currentState = (draft!.ocrState && typeof draft!.ocrState === 'object' ? { ...(draft!.ocrState as Record<string, Prisma.JsonValue>) } : {}) as Record<string, Prisma.JsonValue>;
+          delete currentState.geography;
+          delete currentState.providerRejections;
+          const updated = await tx.whatsAppDraft.update({
+            where: { id: draft!.id },
+            data: {
+              serviceId: targetService.id,
+              pendingFieldKey: null,
+              pendingDocumentKey: null,
+              reviewedVersion: null,
+              reviewSnapshot: Prisma.DbNull,
+              ocrState: currentState as Prisma.InputJsonValue,
+              version: { increment: 1 },
+            },
+          });
+          await tx.auditLog.create({
+            data: { actorId: binding.userId, action: 'WHATSAPP_DRAFT_PROCEDURE_SWITCHED', targetId: updated.id, details: { fromServiceId, toServiceId: targetService.id } },
+          });
+          return updated;
+        });
+        switchedServiceLabel = whatsappServiceName(targetService.id, targetService.name);
+      } else {
+        if (message.storageKey) await removeFile(message.storageKey).catch(() => undefined);
+        await reply('Un dossier est déjà ouvert.\n/voir pour le reprendre · /annuler pour changer.'); return;
+      }
+    }
     if (!draft) {
       if (await db.whatsAppDraft.count({ where: { userId: binding.userId, status: { in: ['OPEN', 'SUBMITTING'] } } }) >= 10) throw new HttpError(429, 'Trop de brouillons ouverts.');
       const service = await db.service.findFirst({ where: { id: command.serviceId, active: true } }); if (!service) throw new HttpError(404, 'Prestation indisponible.');
@@ -504,6 +543,10 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     }
     if (!media) {
       const link=depositLink(draft);
+      if (switchedServiceLabel) {
+        await nextPrompt(draft.id, draft.userId);
+        await reply(`📁 *Dossier #${draft.number} basculé sur ${switchedServiceLabel}.* Les pièces déjà reçues sont conservées.`+link); return;
+      }
       if (alreadyOpen) { await reply((link?`📁 Dossier #${draft.number} repris. Les pièces déjà reçues sont conservées.`:`📁 Dossier #${draft.number} déjà ouvert. Tapez /voir pour le reprendre.`)+link); return; }
       const service = await db.service.findUniqueOrThrow({ where: { id: draft.serviceId } });
       await nextPrompt(draft.id, draft.userId);
@@ -576,9 +619,16 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     const hasCaption=!!caption&&(!command||command.command==='start');
     const receipt=await attachMessageFile(binding,job,message,undefined,opened?preRead:undefined,false);
     let intake:Awaited<ReturnType<typeof applyIntakeMessage>>|null=null;
+    let captionWarning='';
     if(hasCaption){
-      intake=await applyIntakeMessage(draft.id,binding.userId,caption,false);
+      try {
+        intake=await applyIntakeMessage(draft.id,binding.userId,caption,false);
+      } catch (err) {
+        if (err instanceof HttpError && err.status === 400) captionWarning='\n'+err.message;
+        else throw err;
+      }
     }
+    console.info(JSON.stringify({ event: 'whatsapp_media_caption', hasCaption: Boolean(rawCaption), captionDetectedKeys: Object.keys(intake?.fields || {}) }));
     await linkMatchingHeldPieces(binding,draft.id);
     const early=await takeEarlyBuyer(binding,draft.id);
     if(early==='awaiting'&&opened||early==='ambiguous')await recordSignal({kind:early==='awaiting'?'wa_buyer_review':'wa_buyer_conflict',ref:'draft:'+draft.id});
@@ -586,7 +636,8 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
     const check=await getWhatsAppDraft(draft.id,binding.userId);
     const roles=check.ownership.required&&!check.ownership.confirmed
       ?'\n'+ownershipPrompt(check.ownership,check.draft.number,check.draft.version):'';
-    await queueMediaReceipt(binding,job.id,receipt+(intake?.count?`\n${intake.count} information${intake.count>1?'s':''} du message enregistrée${intake.count>1?'s':''}.`:'')+
+    const switchPrefix=switchedServiceLabel?`📁 Dossier #${draft.number} basculé sur ${switchedServiceLabel}.\n`:'';
+    await queueMediaReceipt(binding,job.id,switchPrefix+receipt+(intake?.count?`\n${intake.count} information${intake.count>1?'s':''} du message enregistrée${intake.count>1?'s':''}.`:'')+captionWarning+
       (intake?.ambiguousNames?'\nVérifiez la séparation nom et prénom sur la fiche.':'')+
       (intake&&'ambiguousRole'in intake?'\nPrécisez « ancien titulaire » ou « nouveau titulaire » devant le nom.':'')+
       (early==='applied'?'\nInfos envoyées avant les pièces rattachées : l’acheteur correspond à la cession.':early==='awaiting'?`\nInfos reçues avant le dossier : vérifiez la plaque, puis /associer #${draft.number} pour les utiliser.`:early==='ambiguous'?'\nLes infos reçues avant les pièces n’ont pas été rattachées. Vérifiez l’identité de l’acheteur.':'')+

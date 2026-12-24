@@ -449,12 +449,16 @@ export function combinePhotoReadings(visual: DocumentExtraction, native: Documen
     const additions: Record<string,string> = {};
     for (const key of ['holderIdentity', 'holderAddress']) {
       if (!visual.fields[key] && !visual.conflicts?.includes(key) && native.fields[key] &&
-          native.fieldConfidence[key] >= 75) additions[key] = native.fields[key];
+          native.fieldConfidence[key] >= 65) additions[key] = native.fields[key];
     }
     if (!Object.keys(additions).length) return visual;
     const scores = Object.fromEntries(Object.keys(additions).map(key => [key, native.fieldConfidence[key]]));
-    const providerFields = Object.fromEntries(Object.entries(additions)
+    const providerFields: Record<string, string> = Object.fromEntries(Object.entries(additions)
       .filter(([key, text]) => native.providerFields?.[key] === text && !visual.providerFields?.[key]));
+    if (additions.holderIdentity && native.providerFields?.holderPersonType && !visual.providerFields?.holderPersonType) {
+      providerFields.holderPersonType = native.providerFields.holderPersonType;
+      scores.holderPersonType = native.providerConfidence?.holderPersonType || native.fieldConfidence.holderIdentity;
+    }
     return mergeDocumentExtractions([visual, {
       ...native, fields: additions, fieldConfidence: scores, conflicts: [], warnings: [],
       providerFields, providerConfidence: scores, providerConflicts: [],
