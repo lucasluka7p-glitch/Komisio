@@ -12,6 +12,7 @@ import type {Prisma} from '@prisma/client';
 import {createHash} from 'node:crypto';
 import {preparePresidentSiv,presidentSivOverrideKeys,PRESIDENTSIV_SERVICE_MAP,type PresidentSivPrepared,type PresidentSivField} from '../presidentsiv';
 import {comparableText,textDate} from '../labelled-text';
+import {defaultCoHolderValue} from '../whatsapp-cotitulaire';
 const messageDefinitions=[
  {key:'registration',label:'Plaque',type:'text'},{key:'vin',label:'VIN',type:'text'},{key:'formulaNumber',label:'Numéro de formule',type:'text'},
  {key:'holderIdentity',label:'Titulaire',type:'text'},{key:'buyerLastName',label:'Nom de l’acquéreur',type:'text'},{key:'buyerFirstName',label:'Prénom de l’acquéreur',type:'text'},
@@ -119,7 +120,14 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
    },files);
    if(names)resolvedOverrides.prenoms=names;
  }
- const prepared=preparePresidentSiv({...draft,serviceName:service?.name,fields:values},resolvedOverrides),geo=(draft.ocrState as {geography?:{sourceSignature?:string;issues?:string[]}})?.geography;
+ let prepared=preparePresidentSiv({...draft,serviceName:service?.name,fields:values},resolvedOverrides);
+ // Cotitulaire : « sans cotitulaire » par défaut, sauf indice ou doute réel (documents, réponses, messages).
+ const coHolderDefault=defaultCoHolderValue(prepared.fields,{files,values,answers:saved,ocrState:draft.ocrState});
+ if(coHolderDefault&&!resolvedOverrides.cotitulaireKind){
+  resolvedOverrides.cotitulaireKind=coHolderDefault;
+  prepared=preparePresidentSiv({...draft,serviceName:service?.name,fields:values},resolvedOverrides);
+ }
+ const geo=(draft.ocrState as {geography?:{sourceSignature?:string;issues?:string[]}})?.geography;
  prepared.issues.push(...providerVehicleIssues(files,resolvedOverrides.immatriculation||values.registration));
  if(prepared.unsupportedReason)prepared.issues.push(prepared.unsupportedReason);
  if(geo?.sourceSignature===providerSourceSignature(values,providerAnswers(draft.ocrState),files)&&Array.isArray(geo.issues))prepared.issues.push(...geo.issues.filter((v):v is string=>typeof v==='string'));

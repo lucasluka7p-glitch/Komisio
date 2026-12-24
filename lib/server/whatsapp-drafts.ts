@@ -257,7 +257,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
       if(!details)lines.push(...compactProviderReview(view.provider.fields).map(whatsappText));
       else for(const field of view.provider.fields){
         if(!field.value)continue;
-        const value=field.type==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(field.value)?field.value.slice(8)+'/'+field.value.slice(5,7)+'/'+field.value.slice(0,4):field.options?.find(o=>o.value===field.value)?.label||field.value;
+        const value=field.key==='cotitulaireKind'&&field.value==='absent'?'Sans cotitulaire':field.type==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(field.value)?field.value.slice(8)+'/'+field.value.slice(5,7)+'/'+field.value.slice(0,4):field.options?.find(o=>o.value===field.value)?.label||field.value;
         lines.push(field.label+' : '+whatsappText(value));
       }
     }else{
