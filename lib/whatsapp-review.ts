@@ -22,7 +22,7 @@ export function expandCompactProviderReview(text:string){
 /** Group every supplied value; detailed view keeps the original field labels. */
 export function compactProviderReview(fields:PresidentSivField[]){
  const used=new Set<string>(),lines:string[]=[];
- const display=(f:PresidentSivField)=>f.type==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(f.value)?f.value.slice(8)+'/'+f.value.slice(5,7)+'/'+f.value.slice(0,4):f.options?.find(o=>o.value===f.value)?.label||f.value;
+ const display=(f:PresidentSivField)=>f.key==='cotitulaireKind'&&f.value==='absent'?'Sans cotitulaire':f.type==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(f.value)?f.value.slice(8)+'/'+f.value.slice(5,7)+'/'+f.value.slice(0,4):f.options?.find(o=>o.value===f.value)?.label||f.value;
  const group=(label:string,keys:string[])=>{
   const present=keys.flatMap(key=>fields.filter(f=>f.key===key&&f.value));if(!present.length)return;
   present.forEach(f=>used.add(f.key));lines.push(label+' : '+present.map(display).join(' · '));

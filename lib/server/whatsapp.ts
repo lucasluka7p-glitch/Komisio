@@ -34,7 +34,9 @@ import { comparableText,textDate } from '../labelled-text';
 import { directProcessingEnabled } from './workflow';
 import { handleWhatsAppOrderCommand, walletReply, walletSummary } from './whatsapp-orders';
 import {enrichWhatsAppGeography,normalizedGeographyReply} from './whatsapp-geography';
-import {preparePresidentSiv} from '../presidentsiv';
+import {coHolderTextSignal,explicitCoHolderPresentAnswer,nextCoHolderDoubtFlag,CO_HOLDER_DOUBT_STATE_KEY} from '../whatsapp-cotitulaire';
+import {extractWhatsAppTextWithAi,type TextAiFields} from './whatsapp-text-ai';
+import {preparePresidentSiv,presidentSivOverrideKeys} from '../presidentsiv';
 import {birthReference,departmentFromInput} from './french-geography';
 import { providerReplyValue,providerCanonicalKey,providerAnswers,providerMessageDefinitions,providerCanonicalText,expandProviderShortReply,parseProviderMessage, nextProviderField, providerFieldPrompt,providerCompletionPrompt } from './whatsapp-provider';
 import { clearProviderRejectionState, enrichProviderRejectionReply, extractProviderFieldKey, parseQuickSummaryCorrection, recordProviderRejectionState, shouldResetProviderRejectionState, type EditableDraftField, type QuickCorrectionMatch } from '../whatsapp-draft-ux';
@@ -178,7 +180,95 @@ async function nextPrompt(id: string, userId: string) {
   if(view.missing.some(label=>/^Document/.test(label)))return '\n\n/pieces pour voir les documents à fournir.';
   return '';
 }
-async function applyIntakeMessage(draftId:string,userId:string,text:string,allowPromptedValue=true){
+async function recordCoHolderTextSignal(draftId:string,text:string,pending:string|null){
+  const draft=await db.whatsAppDraft.findUnique({where:{id:draftId},select:{status:true,ocrState:true,serviceId:true}});
+  if(!draft||draft.status!=='OPEN')return;
+  const state=(draft.ocrState||{}) as Prisma.JsonObject;
+  const answers={...((state.providerAnswers||{}) as Record<string,string>)};
+  let signal=coHolderTextSignal(text);
+  const explicitPresent=explicitCoHolderPresentAnswer(text)||(pending==='provider:cotitulaireKind'&&/^avec\s*[.!]?$/i.test(text.trim()));
+  if(explicitPresent)signal='present';
+  const hasCoField=presidentSivOverrideKeys(draft.serviceId).includes('cotitulaireKind');
+  let changed=false;
+  if(hasCoField&&explicitPresent&&answers.cotitulaireKind!=='PHYSIQUE'&&answers.cotitulaireKind!=='MORALE'){answers.cotitulaireKind='PHYSIQUE';changed=true;}
+  const flag=nextCoHolderDoubtFlag(state,explicitPresent?'none':signal);
+  if(flag!==null)changed=true;
+  if(!changed)return;
+  const next:Prisma.JsonObject={...state,...(answers.cotitulaireKind?{providerAnswers:answers}:{})};
+  if(flag!==null)next[CO_HOLDER_DOUBT_STATE_KEY]=flag;
+  if(explicitPresent)delete next[CO_HOLDER_DOUBT_STATE_KEY];
+  await db.whatsAppDraft.updateMany({where:{id:draftId,status:'OPEN'},data:{ocrState:next,version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
+}
+
+
+async function applyTextAiFields(draftId:string,userId:string,ai:TextAiFields){
+  const view=await getWhatsAppDraft(draftId,userId),draft=view.draft;
+  if(draft.status!=='OPEN')return 0;
+  const definitions=z.array(fieldDefinition).parse(draft.service.fields),allowedDraft=new Set(definitions.map(f=>f.key));
+  const current=draft.fields as Record<string,string>;
+  const fields:Record<string,string>={};
+  const fill=(key:string,value:string|undefined)=>{if(value&&allowedDraft.has(key)&&!current[key]?.trim())fields[key]=value;};
+  fill('registration',ai.registration);fill('buyerLastName',ai.buyerLastName);fill('buyerFirstName',ai.buyerFirstName);
+  fill('buyerBirthDate',ai.buyerBirthDate);
+  if(ai.buyerBirthPlace)fill('buyerBirthPlace',ai.buyerBirthDepartment&&!/\(/.test(ai.buyerBirthPlace)?`${ai.buyerBirthPlace} (${ai.buyerBirthDepartment})`:ai.buyerBirthPlace);
+  fill('deliveryAddress',ai.deliveryAddress);fill('buyerPersonType',ai.buyerPersonType);
+  const providerValues:Record<string,string>={};
+  if(view.provider){
+    const allowed=new Set(presidentSivOverrideKeys(draft.serviceId));
+    const existing=Object.fromEntries(view.provider.fields.map(f=>[f.key,f.value]));
+    const answers=providerAnswers(draft.ocrState);
+    const ww=draft.serviceId==='ww';
+    const put=(key:string,value:string|undefined)=>{if(value&&allowed.has(key)&&!existing[key]?.trim()&&!answers[key]?.trim())providerValues[key]=value;};
+    put('immatriculation',ai.registration);
+    put(ww?'typePersonne':draft.serviceId==='cession'?'acquereurType':'nouveauType',ai.buyerPersonType);
+    if(ai.civilite){if(draft.serviceId==='cession')put('acqSexe',ai.civilite==='M'?'H':'F');else put('civilite',ai.civilite);}
+    put(draft.serviceId==='cession'?'acqNom':'nomNaissance',ai.buyerLastName);
+    put(draft.serviceId==='cession'?'acqPrenom':ww?'prenom':'prenoms',ai.buyerFirstName);
+    put('nomUsage',ai.nomUsage);
+    put('dateNaissance',ai.buyerBirthDate);
+    put('lieuNaissanceCommune',ai.buyerBirthPlace);
+    if(ai.buyerBirthDepartment){put('lieuNaissanceDepartement',ai.buyerBirthDepartment);put('neEtranger','false');}
+    if(ai.buyerBirthCountry){put('lieuNaissancePays',ai.buyerBirthCountry);if(/^france$/i.test(ai.buyerBirthCountry))put('neEtranger','false');}
+    put('raisonSociale',ai.raisonSociale);put('siret',ai.siret);
+    put('adresseLigne1',ai.adresseLigne1);put('adresseCodePostal',ai.adresseCodePostal);put('adresseVille',ai.adresseVille);
+    if(ai.cotitulaire==='SANS')put('cotitulaireKind','absent');
+    if(ai.cotitulaire==='AVEC'&&allowed.has('cotitulaireKind')&&answers.cotitulaireKind!=='PHYSIQUE'&&answers.cotitulaireKind!=='MORALE')providerValues.cotitulaireKind='PHYSIQUE';
+  }
+  let count=Object.keys(fields).length+Object.keys(providerValues).filter(k=>providerValues[k]).length;
+  if(Object.keys(fields).length||Object.keys(providerValues).length){
+    await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields,...(view.provider?{providerValues}:{})});
+    if(view.provider)await enrichWhatsAppGeography(draft.id);
+  }
+  if(ai.coHolderDoubt&&!ai.cotitulaire){
+    const latest=await db.whatsAppDraft.findUnique({where:{id:draft.id},select:{ocrState:true,status:true}});
+    if(latest?.status==='OPEN'&&nextCoHolderDoubtFlag(latest.ocrState,'doubt')!==null){
+      await db.whatsAppDraft.updateMany({where:{id:draft.id,status:'OPEN'},data:{ocrState:{...((latest.ocrState||{}) as Prisma.JsonObject),[CO_HOLDER_DOUBT_STATE_KEY]:true}}});
+      count++;
+    }
+  }
+  return count;
+}
+
+async function applyIntakeMessage(draftId:string,userId:string,text:string,allowPromptedValue=true,source:'text'|'caption'=allowPromptedValue?'text':'caption'){
+  const before=await db.whatsAppDraft.findUnique({where:{id:draftId},select:{pendingFieldKey:true}});
+  const pendingBefore=before?.pendingFieldKey||null;
+  const result=await applyDeterministicIntakeMessage(draftId,userId,text,allowPromptedValue);
+  if('ignored' in result&&result.ignored)return result;
+  try{await recordCoHolderTextSignal(draftId,text,pendingBefore);}catch{/* never break ingestion */}
+  try{
+    const view=await getWhatsAppDraft(draftId,userId);
+    if(view.draft.status==='OPEN'&&!pendingBefore?.startsWith('edit:')){
+      const missing=view.provider?view.provider.missing:view.missing;
+      const ai=await extractWhatsAppTextWithAi({text,source,serviceId:view.draft.serviceId,draftId,deterministicCount:result.count||0,missingKeys:missing});
+      if(ai.outcome==='filled'){
+        const added=await applyTextAiFields(draftId,userId,ai.fields);
+        if(added)return {...result,count:(result.count||0)+added,recognised:true};
+      }
+    }
+  }catch{/* Gemini text fallback must never break the WhatsApp flow */}
+  return result;
+}
+async function applyDeterministicIntakeMessage(draftId:string,userId:string,text:string,allowPromptedValue=true){
   if(/^(?:ok(?:ay)?|merci(?: beaucoup)?|d['’]accord|c['’]est bon)[.!\s]*$/i.test(text.trim()))return {fields:{},count:0,ambiguousNames:false,recognised:true,ignored:true};
   const view=await getWhatsAppDraft(draftId,userId),draft=view.draft;
   const definitions=z.array(fieldDefinition).parse(draft.service.fields),current=draft.fields as Record<string,string>;
