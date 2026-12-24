@@ -1,3 +1,4 @@
+import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmissionMessage,MANUAL_OCR_REGISTRATION_MESSAGE} from '../siv24-guardrails';
 import {retryFundedOrder} from './funded-correction';
 import {correctionSource} from './correction-policy';
 import {requestProviderCancellation} from './provider-cancellation';
@@ -28,7 +29,7 @@ export const draftAction = z.discriminatedUnion('action', [
   z.object({action:z.literal('provider'),expectedVersion:z.number().int().min(0),values:z.record(z.string().max(5000))}).strict(),
   z.object({action:z.literal('geography'),expectedVersion:z.number().int().min(0)}).strict(),
   z.object({ action: z.literal('confirm_roles'), expectedVersion:z.number().int().min(0) }).strict(),
-  z.object({ action: z.literal('review'), confirmOwnership:z.boolean().optional(), expectedVersion: z.number().int().min(0),expectedBillingMode:z.enum(['DIRECT','PREPAID']).optional() }).strict(),
+  z.object({ action: z.literal('review'), confirmOwnership:z.boolean().optional(), confirmManualOcr:z.boolean().optional(), expectedVersion: z.number().int().min(0),expectedBillingMode:z.enum(['DIRECT','PREPAID']).optional() }).strict(),
   z.object({ action: z.literal('submit'), expectedVersion: z.number().int().min(0) }).strict(),
   z.object({ action: z.literal('cancel'), expectedVersion: z.number().int().min(0) }).strict(),
 ]);
@@ -109,7 +110,8 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       const direct=await directProcessingEnabled(tx),resolved=resolvePrice(service, user, rule as PriceRule | null),pricing=direct?{...resolved,priceCents:0,requiresQuote:false}:resolved;
       if(action.expectedBillingMode&&action.expectedBillingMode!==(direct?'DIRECT':'PREPAID'))throw new HttpError(409,'Le mode de traitement a changé. Consultez à nouveau le récapitulatif.');
       const snapshot: WhatsAppReview = { expectedPriceCents: pricing.priceCents, expectedRequiresQuote: pricing.requiresQuote, expectedPricingVersion: user.pricingVersion, expectedServiceUpdatedAt: service.updatedAt.toISOString(),expectedBillingMode:direct?'DIRECT':'PREPAID' };
-      await tx.whatsAppDraft.update({ where: { id }, data: { reviewedVersion: draft.version, reviewSnapshot: snapshot,...(view.ownership.required&&action.confirmOwnership?{ocrState:{...((draft.ocrState||{}) as Prisma.JsonObject),ownershipReviewVersion:draft.version}}:{}) } });
+      const nextOcrState={...((draft.ocrState||{}) as Prisma.JsonObject),...(view.ownership.required&&action.confirmOwnership?{ownershipReviewVersion:draft.version}:{}),...(action.confirmManualOcr?{ocrManualConfirmedVersion:draft.version}:{})};
+      await tx.whatsAppDraft.update({ where: { id }, data: { reviewedVersion: draft.version, reviewSnapshot: snapshot,...((view.ownership.required&&action.confirmOwnership)||action.confirmManualOcr?{ocrState:nextOcrState}:{}) } });
     } else if (action.action === 'cancel') {
       await tx.whatsAppDraft.update({ where: { id }, data: { status: 'CANCELLED', version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
     } else {
@@ -164,10 +166,28 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
   if (view.draft.status === 'SUBMITTING' && view.draft.updatedAt.getTime() < Date.now() - 5 * 60000) await db.whatsAppDraft.updateMany({ where: { id, status: 'SUBMITTING', version }, data: { status: 'OPEN' } });
   const current = await db.whatsAppDraft.findUniqueOrThrow({ where: { id } });
   assertEditable(current, version);
+  if(view.provider?.ocrManualConfirmationRequired)throw new HttpError(409,view.provider.manualReview||MANUAL_OCR_REGISTRATION_MESSAGE);
   if(automatic&&view.provider?.manualReview)throw new HttpError(409,view.provider.manualReview);
   if (view.draft.reviewedVersion !== version || !view.draft.reviewSnapshot) throw new HttpError(409, 'Consultez /voir puis confirmez /valider après avoir vérifié chaque donnée.');
   if(view.ownership.required&&!view.ownership.confirmed)throw new HttpError(409,'Confirmez l’ordre des titulaires avant l’envoi.');
   if (view.missing.length) throw new HttpError(400, `À compléter : ${view.missing.join(' ; ')}`);
+  if(view.provider&&!current.replacesOrderId){
+    const candidateIdentity=extractSubmissionIdentity({payload:view.provider.payload,sourceFields:view.provider.sourceFields,overrides:view.provider.resolvedOverrides});
+    if(candidateIdentity.plate||candidateIdentity.vin){
+      const priorRefused=await db.presidentSivSubmission.findMany({
+        where:{externalStatus:{in:['REFUSED','FAILED']},order:{userId:current.userId,serviceId:current.serviceId}},
+        orderBy:{createdAt:'desc'},take:50,
+        select:{payload:true,sourceFields:true,overrides:true,order:{select:{number:true}}},
+      });
+      for(const prev of priorRefused){
+        const cmp=compareResubmissionIdentity(candidateIdentity,extractSubmissionIdentity(prev));
+        if(cmp.identical){
+          await recordSignal({kind:'provider_resubmission_blocked',ref:'draft:'+id});
+          throw new HttpError(409,identicalResubmissionMessage(prev.order.number,cmp.matched));
+        }
+      }
+    }
+  }
   if(current.replacesOrderId){
     if(automatic)throw new HttpError(409,'Confirmez le renvoi après vérification.');
     const owner=await db.user.findUniqueOrThrow({where:{id:current.userId},select:{disabled:true,accessReady:true}});

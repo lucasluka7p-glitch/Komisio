@@ -164,3 +164,140 @@ export function serializedReceiptIds(html:string,scope:string,reference:string):
  }
  return [...ids];
 }
+
+
+export type HistoryReconcileOutcome =
+ | 'found'
+ | 'not_found'
+ | 'ambiguous'
+ | 'not_available'
+ | 'oversize'
+ | 'malformed_markup'
+ | 'markup_limit';
+
+export type HistoryReconcileResult = {
+ outcome: HistoryReconcileOutcome;
+ references: string[];
+};
+
+/** Bounded read-only scanner finding SIV24 references associated with KOMISIO-<orderNumber>. */
+export function findReferencesInHistoryHtml(
+ html: string,
+ scope: string,
+ orderNumber: number,
+ origin: string,
+): HistoryReconcileResult {
+ if (!html || !formRe.test(scope) || !Number.isSafeInteger(orderNumber) || orderNumber < 1) {
+  return { outcome: 'not_available', references: [] };
+ }
+ if (html.length > 2 * 1024 * 1024) {
+  return { outcome: 'oversize', references: [] };
+ }
+ const text = asciiFold(html);
+ const label = new RegExp('(?:^|[^A-Z0-9_-])KOMISIO-' + orderNumber + '(?=$|[^A-Z0-9_-])', 'i');
+ const detailsPrefix = '/f/' + scope + '/saisies/';
+ const stack: Frame[] = [];
+ let idx = 0, tags = 0, unsafe = false;
+ const matchedRefs = new Set<string>();
+ const closestRow = () => stack.findLastIndex(f => f.row !== undefined);
+
+ function addText(end: number) {
+  if (end <= idx || stack.at(-1)?.hidden) return;
+  const at = closestRow();
+  if (at < 0) return;
+  const row = stack[at].row!;
+  const cell = stack.slice(at + 1).findLast(f => f.cell)?.cell;
+  const target = cell ?? row.whole;
+  if (target.text.length + end - idx > 16384) { row.malformed = true; return; }
+  target.text += html.slice(idx, end);
+ }
+
+ function endRow(row: Row) {
+  const visible = row.cells.length ? row.cells.map(c => c.text) : [row.whole.text];
+  if (!row.malformed && [row.label, ...visible].some(t => label.test(decode(t)))) {
+   for (const ref of row.detailRefs) matchedRefs.add(ref);
+  }
+ }
+
+ while (idx < html.length) {
+  const lt = html.indexOf('<', idx);
+  if (lt < 0) { addText(html.length); break; }
+  addText(lt);
+  if (html.startsWith('<!--', lt)) {
+   const end = html.indexOf('-->', lt + 4);
+   if (end < 0) { unsafe = true; break; }
+   idx = end + 3; continue;
+  }
+  if (html.startsWith('<!', lt) || html.startsWith('<?', lt)) {
+   const end = html.indexOf('>', lt + 2);
+   if (end < 0) { unsafe = true; break; }
+   idx = end + 1; continue;
+  }
+  if (++tags > 50000) return { outcome: 'markup_limit', references: [] };
+  if (html[lt + 1] === '/') {
+   const m = html.slice(lt + 2, lt + 70).match(/^([a-z][a-z0-9:_-]*)[\t\n\f\r ]*>/i);
+   if (!m) { unsafe = true; break; }
+   const name = asciiFold(m[1]);
+   const at = stack.findLastIndex(f => f.name === name);
+   if (at >= 0) for (const popped of stack.splice(at).reverse()) if (popped.row) endRow(popped.row);
+   idx = lt + 2 + m[0].length; continue;
+  }
+  const tag = tagAt(html, lt + 1);
+  if (!tag) { unsafe = true; break; }
+  idx = tag.end;
+  if (rawTags.has(tag.name)) {
+   if (!tag.closed) {
+    const close = new RegExp('</' + tag.name + '[\t\n\f\r ]*>', 'i');
+    const foundClose = close.exec(text.slice(idx));
+    if (!foundClose) { unsafe = true; break; }
+    idx += foundClose.index + foundClose[0].length;
+   }
+   continue;
+  }
+  const parent = stack.at(-1);
+  if (tag.name === 'tr') {
+   const at = closestRow();
+   if (at >= 0) for (const popped of stack.splice(at).reverse()) if (popped.row) endRow(popped.row);
+  } else if (tag.name === 'td' || tag.name === 'th') {
+   const at = closestRow();
+   if (at >= 0) {
+    const cellIdx = stack.findLastIndex((f, i) => i > at && f.cell !== undefined);
+    if (cellIdx >= 0) stack.splice(cellIdx);
+   }
+  }
+  const role = asciiFold(tag.attrs.get('role') || '');
+  const hidden = Boolean(parent?.hidden || tag.attrs.has('hidden') || tag.attrs.get('aria-hidden') === 'true' ||
+   tag.name === 'template' || tag.name === 'dialog' || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(tag.attrs.get('style') || ''));
+  const foreign = Boolean(parent?.foreign || tag.name === 'svg' || tag.name === 'math');
+  const frame: Frame = { name: tag.name, hidden, foreign };
+  if (!hidden && !foreign) {
+   if (tag.name === 'tr' || role === 'row') {
+    frame.row = { whole: { text: '' }, cells: [], label: tag.attrs.get('aria-label') || '', detail: false, receiptHrefs: new Set(), detailRefs: new Set(), malformed: false };
+   } else if (closestRow() >= 0 && (tag.name === 'td' || tag.name === 'th' || role === 'cell' || role === 'gridcell')) {
+    const cell = { text: '' };
+    stack[closestRow()].row!.cells.push(cell);
+    frame.cell = cell;
+   }
+   const at = closestRow();
+   if (at >= 0 && tag.name === 'a' && !tag.duplicate.has('href')) {
+    const href = tag.attrs.get('href');
+    if (href) {
+     try {
+      const u = new URL(decode(href), origin);
+      if (u.origin === origin && !u.search && !u.hash && u.pathname.startsWith(detailsPrefix)) {
+       const candidate = u.pathname.slice(detailsPrefix.length);
+       if (refRe.test(candidate)) stack[at].row!.detailRefs.add(candidate);
+      }
+     } catch {}
+    }
+   }
+  }
+  if (!voidTags.has(tag.name) && !(tag.closed && foreign)) stack.push(frame);
+ }
+ for (const f of stack) if (f.row) endRow(f.row);
+ if (unsafe) return { outcome: 'malformed_markup', references: [] };
+ const references = [...matchedRefs].sort();
+ if (references.length === 1) return { outcome: 'found', references };
+ if (references.length > 1) return { outcome: 'ambiguous', references };
+ return { outcome: 'not_found', references: [] };
+}

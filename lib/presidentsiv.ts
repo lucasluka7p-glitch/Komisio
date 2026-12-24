@@ -1,3 +1,4 @@
+import { legalEntityNameIssue } from './siv24-guardrails';
 import {suggestProviderValues} from './provider-inference';
 /** Pure adapter for the supplier forms inspected on 22 November 2026.
  * Original Komisio fields are never mutated. This module performs no request.
@@ -165,14 +166,16 @@ function identity(b:Builder,co=false,ww=false):Record<string,unknown>{
 }
 function cg(b:Builder,provisional=false):Record<string,unknown>{
  const {registration,kind,vin}=vehicle(b),oldType=b.select('ancienType','Type de l’ancien titulaire',!provisional,personOptions),oldName=upper(b.field('ancienNom','Identité de l’ancien titulaire',!provisional)),oldSiret=oldType==='MORALE'?b.pattern('ancienSiret','SIRET de l’ancien titulaire',false,/^\d{14}$/,'14 chiffres attendus'):'',ci=provisional?{numeroFormule:null,dateCi:null}:certificate(b,kind,'numeroFormule','dateEmissionCertificat','CTVO');
+ if(oldType==='MORALE'){const issue=legalEntityNameIssue('Identité de l’ancien titulaire',oldName);if(issue)b.issues.push(issue);}
  if(provisional){
   b.pattern('cpiOrderNumber','Numéro d’ordre du CPI WW',false,/^\d{10,11}$/,'10 ou 11 chiffres attendus');
   b.date('dateEmissionCertificat','Date du CPI',false);
  }
  const newType=b.select('nouveauType','Type du nouveau titulaire',true,personOptions),identite=newType==='PHYSIQUE'?identity(b):null,raisonSociale=newType==='MORALE'?upper(b.field('raisonSociale','Raison sociale du nouveau titulaire',true)):'',siret=newType==='MORALE'?b.pattern('siret','SIRET du nouveau titulaire',true,/^\d{14}$/,'14 chiffres attendus'):'';
+ if(newType==='MORALE'){const issue=legalEntityNameIssue('Raison sociale du nouveau titulaire',raisonSociale);if(issue)b.issues.push(issue);}
  const adresse={etage:nullable(b.field('adresseEtage','Étage, escalier, appartement')),immeuble:nullable(b.field('adresseImmeuble','Immeuble, résidence')),ligne1:b.field('adresseLigne1','Adresse du nouveau titulaire',true),codePostal:b.pattern('adresseCodePostal','Code postal',true,/^\d{5}$/,'5 chiffres attendus'),ville:upper(b.field('adresseVille','Ville',true)),pays:'France'};
  const co=b.select('cotitulaireKind','Cotitulaire du nouveau dossier',true,[{value:'absent',label:'Aucun cotitulaire'},...personOptions]);let cotitulaire:Record<string,unknown>={typePersonne:co};
- if(co==='PHYSIQUE')cotitulaire={typePersonne:co,identite:identity(b,true)};else if(co==='MORALE')cotitulaire={typePersonne:co,raisonSociale:upper(b.field('cotiRaisonSociale','Raison sociale du cotitulaire',true)),siret:b.pattern('cotiSiret','SIRET du cotitulaire',true,/^\d{14}$/,'14 chiffres attendus')};
+ if(co==='PHYSIQUE')cotitulaire={typePersonne:co,identite:identity(b,true)};else if(co==='MORALE'){const cotiRaisonSociale=upper(b.field('cotiRaisonSociale','Raison sociale du cotitulaire',true));const issue=legalEntityNameIssue('Raison sociale du cotitulaire',cotiRaisonSociale);if(issue)b.issues.push(issue);cotitulaire={typePersonne:co,raisonSociale:cotiRaisonSociale,siret:b.pattern('cotiSiret','SIRET du cotitulaire',true,/^\d{14}$/,'14 chiffres attendus')};}
  return {typeDocumentSortie:kind==='FNI'?'CPI':'AECT',vehicule:{immatriculation:registration,vin,marque:null,modele:null,datePremiereImmatriculation:null,puissanceFiscale:null},ancienTitulaire:{typePersonne:oldType,nomOuRaisonSociale:oldName,numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi,siret:nullable(oldSiret)},nouveauTitulaire:{typePersonne:newType,identite,adresse,adresseExpedition:null,siret:nullable(siret),raisonSociale:nullable(raisonSociale)},cotitulaire};
 }
 function declarationDates(b:Builder,sale:boolean){
@@ -183,13 +186,15 @@ function declarationDates(b:Builder,sale:boolean){
 }
 function da(b:Builder):Record<string,unknown>{
  const dates=declarationDates(b,false),{registration,kind,vin}=vehicle(b),ci=certificate(b,kind,'numeroFormule','dateCi','DA');
- const identiteProfessionnel=upper(b.field('identiteProfessionnel','Identité du titulaire ou du professionnel',true)),siretProfessionnel=b.pattern('siretProfessionnel','SIREN/SIRET du professionnel',false,/^(?:\d{9}|\d{14})$/,'9 ou 14 chiffres attendus'),etablissementAcquereur={siret:b.pattern('siretEtablissement','SIRET de l’établissement acquéreur',true,/^\d{14}$/,'14 chiffres attendus'),raisonSociale:upper(b.field('raisonSocialeEtablissement','Raison sociale de l’établissement',true))};
+ const identiteProfessionnel=upper(b.field('identiteProfessionnel','Identité du titulaire ou du professionnel',true)),siretProfessionnel=b.pattern('siretProfessionnel','SIREN/SIRET du professionnel',false,/^(?:\d{9}|\d{14})$/,'9 ou 14 chiffres attendus'),raisonSocialeEtablissement=upper(b.field('raisonSocialeEtablissement','Raison sociale de l’établissement',true)),etablissementAcquereur={siret:b.pattern('siretEtablissement','SIRET de l’établissement acquéreur',true,/^\d{14}$/,'14 chiffres attendus'),raisonSociale:raisonSocialeEtablissement};
+ {const issue=legalEntityNameIssue('Raison sociale de l’établissement',raisonSocialeEtablissement);if(issue)b.issues.push(issue);}
  const adresseProfessionnel={etage:nullable(upper(b.field('etage','Étage / escalier / appartement'))),immeuble:nullable(upper(b.field('immeuble','Immeuble / résidence'))),numeroVoie:nullable(b.field('numeroVoie','Numéro de voie')),typeVoie:nullable(upper(b.field('typeVoie','Type de voie'))),libelleVoie:upper(b.field('libelleVoie','Libellé de la voie',true)),lieuDit:nullable(upper(b.field('lieuDit','Lieu-dit / BP'))),codePostal:b.pattern('adresseCodePostal','Code postal',true,/^\d{5}$/,'5 chiffres attendus'),ville:upper(b.field('adresseVille','Bureau distributeur',true))};
  return {typeDocumentSortieAttendu:'AEDA',declarationAchat:{dateDeclaration:dates.dateDeclaration,dateAchat:dates.date,heureAchat:dates.time,immatriculation:registration,vin,numeroFormule:ci.numeroFormule,dateCi:ci.dateCi,identiteProfessionnel,siretProfessionnel:nullable(siretProfessionnel),etablissementAcquereur,adresseProfessionnel}};
 }
 function cession(b:Builder):Record<string,unknown>{
  const dates=declarationDates(b,true),{registration,kind,vin}=vehicle(b),ci=certificate(b,kind,'numeroFormuleCI','dateCI','CESSION'),champIdentite=upper(b.field('champIdentite','Identité du titulaire ou du professionnel',true)),siren=b.pattern('siren','SIREN/SIRET du professionnel',false,/^(?:\d{9}|\d{14})$/,'9 ou 14 chiffres attendus'),typePersonne=b.select('acquereurType','Type d’acquéreur',true,personOptions);
  const nom=typePersonne==='PHYSIQUE'?upper(b.field('acqNom','Nom de l’acquéreur',true)):'',prenom=typePersonne==='PHYSIQUE'?upper(b.field('acqPrenom','Prénom de l’acquéreur',true)):'',sexe=typePersonne==='PHYSIQUE'?b.select('acqSexe','Sexe de l’acquéreur',true,[{value:'H',label:'Masculin'},{value:'F',label:'Féminin'}]):'',raisonSociale=typePersonne==='MORALE'?upper(b.field('acqRaisonSociale','Raison sociale de l’acquéreur',true)):'',siret=typePersonne==='MORALE'?b.pattern('acqSiret','SIRET de l’acquéreur',true,/^\d{14}$/,'14 chiffres attendus'):'';
+ if(typePersonne==='MORALE'){const issue=legalEntityNameIssue('Raison sociale de l’acquéreur',raisonSociale);if(issue)b.issues.push(issue);}
  const adresse={etage:nullable(b.field('acqEtage','Étage / escalier / appartement')),immeuble:nullable(b.field('acqImmeuble','Immeuble / résidence')),numeroVoie:nullable(b.field('acqNumero','Numéro de voie')),typeVoie:nullable(b.field('acqTypeVoie','Type de voie')),libelleVoie:upper(b.field('acqLibelle','Libellé de la voie',true)),lieuDit:nullable(b.field('acqLieuDit','Lieu-dit / BP')),codePostal:b.pattern('acqCp','Code postal de l’acquéreur',true,/^\d{5}$/,'5 chiffres attendus'),ville:upper(b.field('acqVille','Bureau distributeur',true))};
  return {typeDocumentSortieAttendu:'AEDC',declarationCession:{dateDeclaration:dates.dateDeclaration,dateCession:dates.date,heureCession:dates.time,immatriculation:registration,vin,numeroFormuleCI:ci.numeroFormule,dateCI:ci.dateCi,champIdentite,siren:nullable(siren),acquereur:{typePersonne,nom:nullable(nom),prenom:nullable(prenom),sexe:nullable(sexe),raisonSociale:nullable(raisonSociale),siret:nullable(siret),adresse}}};
 }
@@ -197,6 +202,7 @@ function nongage(b:Builder):Record<string,unknown>{
  const immatriculation=upper(b.field('immatriculation','Immatriculation',true));if(immatriculation&&!plateKind(immatriculation))b.issues.push('Immatriculation : format SIV, FNI ou cyclomoteur invalide.');
  const datePremiereImmatriculation=b.date('datePremiereImmatriculation','Première immatriculation (B)',true),dateCertificatImmatriculation=b.date('dateCertificatImmatriculation','Date du certificat d’immatriculation (I)',true),nom=upper(b.field('nomPrenom','Nom et prénom du titulaire',!text(b.values.nomPrenom||'')&&!text(b.values.raisonSociale||''))),raison=upper(b.field('raisonSociale','Raison sociale du titulaire'));
  if(nom&&raison)b.issues.push('Titulaire : renseignez le nom et prénom ou la raison sociale, pas les deux.');if(nom.length>161||raison.length>80)b.issues.push('Identité du titulaire : valeur trop longue.');
+ {const issue=legalEntityNameIssue('Raison sociale du titulaire',raison);if(issue)b.issues.push(issue);}
  return {immatriculation,datePremiereImmatriculation:isoDate(datePremiereImmatriculation),dateCertificatImmatriculation:isoDate(dateCertificatImmatriculation),nomPrenom:nullable(nom),raisonSociale:nullable(raison)};
 }
 function ww(b:Builder):Record<string,unknown>{
@@ -214,7 +220,7 @@ function ww(b:Builder):Record<string,unknown>{
  vehicule.carrosserieNational=nullable(b.select('carrosserieNational','Carrosserie nationale (J.3)',false,options(['CI','CTTE','FOURGON','BENNE','PLATEAU','BREAK','BERLINE'])));
  const typePersonne=b.select('typePersonne','Type du titulaire WW',true,personOptions),pays=b.field('adressePays','Pays de résidence du titulaire',true),france=/^(?:FRANCE|FR|FRA)$/i.test(pays),company=typePersonne==='MORALE';
  let titulaire:Record<string,unknown>;
- if(company){const raisonSociale=b.field('raisonSociale','Raison sociale du titulaire',true),siret=france?b.pattern('siret','SIRET du titulaire',true,/^\d{14}$/,'14 chiffres attendus'):'';if(!france&&raisonSociale.length>200)b.issues.push('Raison sociale du titulaire : 200 caractères maximum.');titulaire={typePersonne,raisonSociale,siret:nullable(siret)};}
+ if(company){const raisonSociale=b.field('raisonSociale','Raison sociale du titulaire',true),siret=france?b.pattern('siret','SIRET du titulaire',true,/^\d{14}$/,'14 chiffres attendus'):'';const issue=legalEntityNameIssue('Raison sociale du titulaire',raisonSociale);if(issue)b.issues.push(issue);if(!france&&raisonSociale.length>200)b.issues.push('Raison sociale du titulaire : 200 caractères maximum.');titulaire={typePersonne,raisonSociale,siret:nullable(siret)};}
  else titulaire={typePersonne,identite:typePersonne==='PHYSIQUE'?identity(b,false,true):null};
  if(!company||!france){
   const etage=b.field('adresseEtage','Étage / escalier / appartement'),immeuble=b.field('adresseImmeuble','Immeuble / résidence'),ligne1=b.field('adresseLigne1','Adresse du titulaire',true),codePostal=france?b.pattern('adresseCodePostal','Code postal',true,/^\d{5}$/,'5 chiffres attendus'):b.pattern('adresseCodePostal','Code postal étranger',false,/^[A-Za-z0-9][A-Za-z0-9 -]{0,11}$/,'1 à 12 caractères alphanumériques attendus'),ville=b.field('adresseVille','Ville',true);
@@ -223,7 +229,7 @@ function ww(b:Builder):Record<string,unknown>{
   titulaire.adresse={etage:nullable(etage),immeuble:nullable(immeuble),ligne1,codePostal,ville,pays:france?'France':pays};
  }
  const co=b.select('cotitulaireKind','Cotitulaire du nouveau dossier',true,[{value:'absent',label:'Aucun cotitulaire'},...personOptions]);let cotitulaire:Record<string,unknown>={typePersonne:co};
- if(co==='PHYSIQUE')cotitulaire={typePersonne:co,identite:identity(b,true,true)};else if(co==='MORALE')cotitulaire={typePersonne:co,raisonSociale:b.field('cotiRaisonSociale','Raison sociale du cotitulaire',true),siret:b.pattern('cotiSiret','SIRET du cotitulaire',true,/^\d{14}$/,'14 chiffres attendus')};
+ if(co==='PHYSIQUE')cotitulaire={typePersonne:co,identite:identity(b,true,true)};else if(co==='MORALE'){const cotiRaisonSociale=b.field('cotiRaisonSociale','Raison sociale du cotitulaire',true);const issue=legalEntityNameIssue('Raison sociale du cotitulaire',cotiRaisonSociale);if(issue)b.issues.push(issue);cotitulaire={typePersonne:co,raisonSociale:cotiRaisonSociale,siret:b.pattern('cotiSiret','SIRET du cotitulaire',true,/^\d{14}$/,'14 chiffres attendus')};}
  return {vehicule,titulaire,cotitulaire};
 }
 export function preparePresidentSiv(order:Order,overrides:Record<string,string>={}):PresidentSivPrepared{
@@ -249,7 +255,9 @@ function address(b:Builder){
 }
 function holderVehicle(b:Builder,requireSiret=false){
  const {registration,kind,vin}=vehicle(b),ci=certificate(b,kind,'numeroFormule','dateEmissionCertificat','CTVO'),type=b.select('titulaireType','Type du titulaire',true,personOptions);
- return {vehicule:{immatriculation:registration,vin},titulaire:{typePersonne:type,nomOuRaisonSociale:upper(b.field('titulaireNom','Identité du titulaire',true)),numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi,siret:type==='MORALE'?nullable(b.pattern('titulaireSiret','SIRET du titulaire',requireSiret,/^\d{14}$/,'14 chiffres attendus')):null}};
+ const nomOuRaisonSociale=upper(b.field('titulaireNom','Identité du titulaire',true));
+ if(type==='MORALE'){const issue=legalEntityNameIssue('Identité du titulaire',nomOuRaisonSociale);if(issue)b.issues.push(issue);}
+ return {vehicule:{immatriculation:registration,vin},titulaire:{typePersonne:type,nomOuRaisonSociale,numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi,siret:type==='MORALE'?nullable(b.pattern('titulaireSiret','SIRET du titulaire',requireSiret,/^\d{14}$/,'14 chiffres attendus')):null}};
 }
 function adr(b:Builder){return {...holderVehicle(b),adresse:address(b)};}
 function ve(b:Builder){
@@ -258,7 +266,9 @@ function ve(b:Builder){
 }
 function fiv(b:Builder){
  const {registration,kind,vin}=vehicle(b),ci=certificate(b,kind,'numeroFormule','dateEmissionCertificat','CTVO'),siret=b.pattern('siret','SIRET du titulaire',false,/^\d{14}$/,'14 chiffres attendus');
- return {titulaire:siret?'MORALE':'PHYSIQUE',nomOuRaisonSociale:upper(b.field('nomOuRaisonSociale','Identité du titulaire',true)),siret:nullable(siret),immatriculation:registration,vin,numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi};
+ const nomOuRaisonSociale=upper(b.field('nomOuRaisonSociale','Identité du titulaire',true));
+ if(siret){const issue=legalEntityNameIssue('Identité du titulaire',nomOuRaisonSociale);if(issue)b.issues.push(issue);}
+ return {titulaire:siret?'MORALE':'PHYSIQUE',nomOuRaisonSociale,siret:nullable(siret),immatriculation:registration,vin,numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi};
 }
 function ecra(b:Builder){
  const payload=cg(b),type=b.select('ecraType','Type de la cession à écraser',true,personOptions);let old:Record<string,unknown>={};
@@ -269,7 +279,9 @@ function ecra(b:Builder){
   const next=(payload.nouveauTitulaire as {identite?:Record<string,string>}).identite;
   if(next&&next.nomNaissance===old.nomNaissance&&next.prenoms===old.prenoms)b.issues.push('Cession à écraser : le nouveau titulaire doit avoir une identité différente.');
  }else if(type==='MORALE'){
-  old={typePersonne:type,siret:b.pattern('ecraSiret','SIRET de la cession à écraser',true,/^\d{14}$/,'14 chiffres attendus'),raisonSociale:upper(b.field('ecraRaisonSociale','Raison sociale de la cession à écraser',true))};
+  const ecraRaisonSociale=upper(b.field('ecraRaisonSociale','Raison sociale de la cession à écraser',true));
+ {const issue=legalEntityNameIssue('Raison sociale de la cession à écraser',ecraRaisonSociale);if(issue)b.issues.push(issue);}
+ old={typePersonne:type,siret:b.pattern('ecraSiret','SIRET de la cession à écraser',true,/^\d{14}$/,'14 chiffres attendus'),raisonSociale:ecraRaisonSociale};
   if(old.siret===(payload.nouveauTitulaire as Record<string,unknown>).siret)b.issues.push('Cession à écraser : le nouveau titulaire doit avoir un SIRET différent.');
  }
  return {...payload,identiteEcra:old};
@@ -291,6 +303,6 @@ function newVehicle(b:Builder){
   titulaire.nom=upper(b.field('nomNaissance','Nom de naissance',true));titulaire.prenom=b.field('prenoms','Prénom(s)',true);titulaire.dateNaissance=isoDate(b.date('dateNaissance','Date de naissance',true));titulaire.lieuNaissanceCommune=b.field('lieuNaissanceCommune','Commune de naissance',true);
   const foreign=b.select('neEtranger','Lieu de naissance',true,[{value:'false',label:'Né(e) en France'},{value:'true',label:'Né(e) à l’étranger'}]);
   if(foreign==='true')titulaire.lieuNaissancePays=b.field('lieuNaissancePays','Pays de naissance',true);else titulaire.lieuNaissanceDepartement=b.pattern('lieuNaissanceDepartement','Département de naissance',true,/^(?:0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])$/,'code département invalide');
- }else if(type==='MORALE'){titulaire.raisonSociale=b.field('raisonSociale','Raison sociale',true);titulaire.siret=b.pattern('siret','SIRET',true,/^\d{14}$/,'14 chiffres attendus');}
+ }else if(type==='MORALE'){const raisonSociale=b.field('raisonSociale','Raison sociale',true);const issue=legalEntityNameIssue('Raison sociale',raisonSociale);if(issue)b.issues.push(issue);titulaire.raisonSociale=raisonSociale;titulaire.siret=b.pattern('siret','SIRET',true,/^\d{14}$/,'14 chiffres attendus');}
  titulaire.voie=b.field('adresseLigne1','Adresse du titulaire',true);titulaire.codePostal=b.pattern('adresseCodePostal','Code postal',true,/^\d{5}$/,'5 chiffres attendus');titulaire.ville=b.field('adresseVille','Ville',true);payload.titulaire=titulaire;return payload;
 }

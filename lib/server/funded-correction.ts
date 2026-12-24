@@ -1,3 +1,4 @@
+import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmissionMessage,registrationOcrGuard} from '../siv24-guardrails';
 import type {Prisma} from '@prisma/client';
 import {z} from 'zod';
 import {correctionSource} from './correction-policy';
@@ -35,6 +36,15 @@ export async function retryFundedOrder(tx:Prisma.TransactionClient,id:string,ver
   const provider=await prepareWhatsAppProvider(tx,{...draft,number:order.number});
   if(!row||!provider||provider.missing.length||provider.issues.length||provider.unsupportedReason)
     throw new HttpError(409,'Vérifiez les informations fournisseur avant de renvoyer le dossier.');
+  const ocrConfirmed=(draft.ocrState as {ocrManualConfirmedVersion?:number}|null)?.ocrManualConfirmedVersion===draft.version;
+  const ocrGuard=registrationOcrGuard(draft.files,ocrConfirmed);
+  if(ocrGuard.blocked)throw new HttpError(409,ocrGuard.message!);
+  if(['REFUSED','FAILED'].includes(row.externalStatus||'')){
+    const candidateIdentity=extractSubmissionIdentity({payload:provider.payload,sourceFields:provider.sourceFields,overrides:provider.resolvedOverrides});
+    const previousIdentity=extractSubmissionIdentity({payload:row.payload,sourceFields:row.sourceFields,overrides:row.overrides});
+    const cmp=compareResubmissionIdentity(candidateIdentity,previousIdentity);
+    if(cmp.identical)throw new HttpError(409,identicalResubmissionMessage(order.number,cmp.matched));
+  }
   const fields=correctedFields(draft.service.fields,draft.fields as Record<string,string>,provider);
   const customerName=providerCustomerName(provider,order.number);
   const documentIds:string[]=[];

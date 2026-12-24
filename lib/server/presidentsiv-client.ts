@@ -103,6 +103,40 @@ export class PresidentSivClient {
   }
   catch{return 'parser_failed';}
  }
+ /** Read-only reconciliation scan across active and completed SIV24 history views. */
+ async findSubmissionReferences(orderNumber:number):Promise<{outcome:'found'|'not_found'|'ambiguous'|'unavailable';references:string[];reason?:string}>{
+  const path='/f/'+encodeURIComponent(this.token)+'/saisies';
+  const cookie=this.cookies.filter(c=>(!c.expires||c.expires>Date.now())&&(path===c.path||path.startsWith(c.path.endsWith('/')?c.path:c.path+'/'))).map(c=>c.name+'='+c.value).join('; ');
+  if(!cookie)return {outcome:'unavailable',references:[],reason:'session_unavailable'};
+  const {findReferencesInHistoryHtml}=await import('./presidentsiv-history-shadow');
+  const found=new Set<string>();
+  const views=[path,path+'?vue=termines'];
+  for(const viewPath of views){
+   let r:Response;
+   try{
+    r=await fetch(new URL(viewPath,this.origin),{headers:{accept:'text/html',cookie,referer:this.origin+'/f/'+encodeURIComponent(this.token),'user-agent':'Komisio/1.0 (+https://komisio.onrender.com)'},cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(7000)});
+   }catch(error){return {outcome:'unavailable',references:[],reason:error instanceof Error&&(error.name==='TimeoutError'||error.name==='AbortError')?'fetch_timeout':'fetch_failed'};}
+   if(r.status!==200){await r.body?.cancel().catch(()=>{});return {outcome:'unavailable',references:[],reason:r.status===401||r.status===403||r.status>=300&&r.status<400?'approval_or_redirect':'not_available'};}
+   if(!/^text\/html(?:;|$)/i.test(r.headers.get('content-type')||'')){await r.body?.cancel().catch(()=>{});return {outcome:'unavailable',references:[],reason:'not_html'};}
+   let html:string;
+   try{
+    const stream=r.body?.getReader();if(!stream)return {outcome:'unavailable',references:[],reason:'no_body'};
+    let size=0;const chunks:Uint8Array[]=[];
+    for(;;){const x=await stream.read();if(x.done)break;size+=x.value.length;if(size>2*1024*1024){await stream.cancel().catch(()=>{});return {outcome:'unavailable',references:[],reason:'oversize'};}chunks.push(x.value);}
+    html=Buffer.concat(chunks,size).toString('utf8');
+   }catch(error){return {outcome:'unavailable',references:[],reason:error instanceof Error&&(error.name==='TimeoutError'||error.name==='AbortError')?'read_timeout':'read_failed'};}
+   const scanned=findReferencesInHistoryHtml(html,this.token,orderNumber,this.origin);
+   if(scanned.outcome==='malformed_markup'||scanned.outcome==='markup_limit'||scanned.outcome==='not_available'||scanned.outcome==='oversize'){
+    return {outcome:'unavailable',references:[],reason:scanned.outcome};
+   }
+   for(const ref of scanned.references)found.add(ref);
+  }
+  const references=[...found].sort();
+  if(references.length===1)return {outcome:'found',references};
+  if(references.length>1)return {outcome:'ambiguous',references};
+  return {outcome:'not_found',references:[]};
+ }
+
  /** Private bounded transport proof. Does not read/import a receipt through the admin flow. */
  async proveExactReceiptPdf(reference:string,id:string,scopeSha256:string):Promise<string>{
   const {createHash}=await import('node:crypto');

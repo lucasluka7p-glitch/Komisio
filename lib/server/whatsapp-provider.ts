@@ -1,3 +1,4 @@
+import {registrationOcrGuard} from '../siv24-guardrails';
 import {saleGivenNames} from '../sale-given-names';
 import {purchaseProfessional} from '../purchase-declaration';
 import {includedDocument} from '../document-matching';
@@ -99,10 +100,10 @@ export function resolvedProviderAnswers(state:unknown,source:Record<string,strin
  const values=geo?.sourceSignature===providerSourceSignature(source,answers,files)&&geo.values&&typeof geo.values==='object'&&!Array.isArray(geo.values)?Object.fromEntries(Object.entries(geo.values).filter((e):e is [string,string]=>typeof e[1]==='string')):{};
  return {...values,...answers};
 }
-export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:{id:string;number:number;serviceId:string;customerName:string;fields:unknown;ocrState:unknown}){
+export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:{id:string;number:number;serviceId:string;customerName:string;fields:unknown;ocrState:unknown;version?:number}){
  const workflow=await tx.workflowSettings.findUnique({where:{id:'platform'}});
  if(workflow?.processingDestination!=='PRESIDENTSIV'||!Object.hasOwn(PRESIDENTSIV_SERVICE_MAP,draft.serviceId))return null;
- const files=await tx.whatsAppFile.findMany({where:{draftId:draft.id},orderBy:{createdAt:'asc'},select:{extraction:true,fieldKey:true}});
+ const files=await tx.whatsAppFile.findMany({where:{draftId:draft.id},orderBy:{createdAt:'asc'},select:{extraction:true,fieldKey:true,detectedKeys:true,ocrStatus:true}});
  const values=mergeProviderSources(draft.fields,files);
  const saved=resolvedProviderAnswers(draft.ocrState,values,files);
  const dealer=['carte-grise','carte-grise-sans-ct'].includes(draft.serviceId)?purchaseProfessional(files,{registration:saved.immatriculation||values.registration,vin:saved.vin||values.vin}):null;
@@ -122,7 +123,10 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
  prepared.issues.push(...providerVehicleIssues(files,resolvedOverrides.immatriculation||values.registration));
  if(prepared.unsupportedReason)prepared.issues.push(prepared.unsupportedReason);
  if(geo?.sourceSignature===providerSourceSignature(values,providerAnswers(draft.ocrState),files)&&Array.isArray(geo.issues))prepared.issues.push(...geo.issues.filter((v):v is string=>typeof v==='string'));
- return {...prepared,sourceFields:values,resolvedOverrides,purchaseProfessional:dealer,registeredHolder:values.holderIdentity||''};
+ const ocrManualConfirmed=typeof draft.version==='number'&&(draft.ocrState as {ocrManualConfirmedVersion?:number}|null)?.ocrManualConfirmedVersion===draft.version;
+ const ocrGuard=registrationOcrGuard(files,ocrManualConfirmed);
+ if(ocrGuard.blocked&&!prepared.manualReview)prepared.manualReview=ocrGuard.message||undefined;
+ return {...prepared,sourceFields:values,resolvedOverrides,purchaseProfessional:dealer,registeredHolder:values.holderIdentity||'',ocrManualConfirmationRequired:ocrGuard.requiresConfirmation};
 }
 export function providerCustomerName(prepared:PresidentSivPrepared,number:number){
  const values=Object.fromEntries(prepared.fields.map(f=>[f.key,f.value]));
