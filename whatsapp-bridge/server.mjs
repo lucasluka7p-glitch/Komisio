@@ -21,6 +21,8 @@ export function createBridgeHttp({ secret, state, receipts, queue, groups = asyn
     response.setHeader('x-content-type-options', 'nosniff');
     const reply = (status, value) => { response.statusCode = status; response.end(JSON.stringify(value)); };
     try {
+      // Render health check: unauthenticated, process liveness only, no session state, identifier or secret.
+      if (request.method === 'GET' && new URL(request.url, 'http://bridge.internal').pathname === '/health') return reply(200, { status: 'ok', service: 'komisio-whatsapp-bridge' });
       if (!authorized(request.headers.authorization, secret)) return reply(401, { error: 'Accès refusé.', attempted: false });
       const url = new URL(request.url, 'http://bridge.internal');
       if (request.method === 'GET' && url.pathname === '/capabilities') return reply(200, { vision: vision ? await vision.available() : false, engine: 'rapidocr-local' });
