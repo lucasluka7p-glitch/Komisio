@@ -12,13 +12,31 @@ export const VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT = 3;
 export const VISION_AI_DEFAULT_VERTEX_LOCATION = "europe-west1";
 export const VISION_AI_LOW_CONFIDENCE_THRESHOLD = 60;
 export const VISION_AI_PROTECT_LOCAL_CONFIDENCE = 90;
+/** Mode \`always\` : confiance attribuée aux champs Gemini validés (>= 90 pour la priorité CG, < 99 MRZ). */
+export const VISION_AI_ALWAYS_FIELD_CONFIDENCE = 92;
+export const VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT_ALWAYS = 10;
+
+export type VisionAiMode = "fallback" | "always";
+
+/** \`OCR_VISION_AI_MODE\` : \`always\` (insensible à la casse, trim) ; toute autre valeur ou absence => \`fallback\`. */
+export function parseVisionAiMode(raw: string | undefined): VisionAiMode {
+  return raw?.trim().toLowerCase() === "always" ? "always" : "fallback";
+}
+
+export type VisionAiDetectedDocumentKind =
+  | "registration_certificate"
+  | "buyer_identity"
+  | "sale_certificate"
+  | "address_proof"
+  | "supporting_document"
+  | "unknown";
 const VISION_AI_MAX_INLINE_BYTES = 10 * 1024 * 1024;
 const DRAFT_COUNTER_MAX_ENTRIES = 5_000;
 const DRAFT_COUNTER_TTL_MS = 24 * 60 * 60 * 1000;
 const EU_LOCATION_PATTERN = /^europe-[a-z0-9-]+$/i;
 
 export type VisionAiProvider = "vertex-eu" | "gemini-api";
-export type VisionAiTriggerReason = "manual_required" | "low_confidence" | "missing_critical_fields" | "none";
+export type VisionAiTriggerReason = "manual_required" | "low_confidence" | "missing_critical_fields" | "always_mode" | "none";
 export type VisionAiOutcome =
   | "filled"
   | "no_gain"
@@ -40,6 +58,9 @@ export type VisionAiFallbackLog = {
   filledKeysCount: number;
   filledKeys: string[];
   errorCode?: string;
+  mode: VisionAiMode;
+  reclassifiedFrom?: string;
+  reclassifiedTo?: string;
 };
 
 export type VisionAiFallbackOptions = {
@@ -67,6 +88,9 @@ export type VisionAiFallbackResult = {
   provider: VisionAiProvider | "none";
   model: string;
   errorCode?: string;
+  mode: VisionAiMode;
+  reclassifiedFrom?: string;
+  reclassifiedTo?: string;
 };
 
 type ServiceAccountCredentials = {
@@ -78,12 +102,14 @@ type ServiceAccountCredentials = {
 type ResolvedConfig =
   | {
       enabled: false;
+      mode: VisionAiMode;
       model: string;
       timeoutMs: number;
       maxCallsPerDraft: number;
     }
   | {
       enabled: true;
+      mode: VisionAiMode;
       provider: VisionAiProvider;
       model: string;
       timeoutMs: number;
@@ -96,6 +122,7 @@ type ResolvedConfig =
     }
   | {
       enabled: true;
+      mode: VisionAiMode;
       provider: VisionAiProvider | "none";
       model: string;
       timeoutMs: number;
@@ -130,6 +157,7 @@ type RawVisionPayload = {
   buyerBirthDate?: string | null;
   buyerBirthPlace?: string | null;
   deliveryAddress?: string | null;
+  detectedDocumentKind?: string | null;
 };
 
 const draftCallCounts = new Map<string, { count: number; updatedAt: number }>();
@@ -212,15 +240,16 @@ function parseServiceAccountJson(raw: string | undefined): ServiceAccountCredent
 export function resolveVisionAiConfig(env: Record<string, string | undefined> = process.env): ResolvedConfig {
   const model = env.OCR_VISION_AI_MODEL?.trim() || VISION_AI_DEFAULT_MODEL;
   const timeoutMs = parseBoundedInt(env.OCR_VISION_AI_TIMEOUT_MS, VISION_AI_DEFAULT_TIMEOUT_MS, 1_000, 60_000);
+  const mode = parseVisionAiMode(env.OCR_VISION_AI_MODE);
   const maxCallsPerDraft = parseBoundedInt(
     env.OCR_VISION_AI_MAX_CALLS_PER_DRAFT,
-    VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT,
+    mode === "always" ? VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT_ALWAYS : VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT,
     1,
     20,
   );
 
   if (env.OCR_VISION_AI_ENABLED !== "true") {
-    return { enabled: false, model, timeoutMs, maxCallsPerDraft };
+    return { enabled: false, mode, model, timeoutMs, maxCallsPerDraft };
   }
 
   const explicitProvider = env.OCR_VISION_AI_PROVIDER?.trim().toLowerCase();
@@ -238,6 +267,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
   } else if (explicitProvider) {
     return {
       enabled: true,
+      mode,
       provider: "none",
       model,
       timeoutMs,
@@ -253,6 +283,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
   if (!provider) {
     return {
       enabled: true,
+      mode,
       provider: "none",
       model,
       timeoutMs,
@@ -265,6 +296,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
     if (!EU_LOCATION_PATTERN.test(location)) {
       return {
         enabled: true,
+        mode,
         provider: "vertex-eu",
         model,
         timeoutMs,
@@ -276,6 +308,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
     if (!projectId || (!serviceAccount && !accessToken)) {
       return {
         enabled: true,
+        mode,
         provider: "vertex-eu",
         model,
         timeoutMs,
@@ -286,6 +319,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
     }
     return {
       enabled: true,
+      mode,
       provider: "vertex-eu",
       model,
       timeoutMs,
@@ -300,6 +334,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
   if (!apiKey) {
     return {
       enabled: true,
+      mode,
       provider: "gemini-api",
       model,
       timeoutMs,
@@ -310,6 +345,7 @@ export function resolveVisionAiConfig(env: Record<string, string | undefined> = 
 
   return {
     enabled: true,
+    mode,
     provider: "gemini-api",
     model,
     timeoutMs,
@@ -436,7 +472,10 @@ export function evaluateVisionAiTrigger(options: {
   return { trigger: false, reason: "none", targetType };
 }
 
-function buildResponseSchema(targetType: "registration" | "identity" | "sale" | "unknown"): Record<string, unknown> {
+function buildResponseSchema(
+  targetType: "registration" | "identity" | "sale" | "unknown",
+  includeDetectedKind = false,
+): Record<string, unknown> {
   const nullableString = { type: "STRING", nullable: true };
   const baseProps: Record<string, unknown> = {
     documentType: {
@@ -444,6 +483,22 @@ function buildResponseSchema(targetType: "registration" | "identity" | "sale" | 
       enum: ["registration", "identity", "sale", "other"],
     },
   };
+
+  if (includeDetectedKind) {
+    // Mode always : classification explicite du type de pièce (nullable si indéterminé).
+    baseProps.detectedDocumentKind = {
+      type: "STRING",
+      enum: [
+        "registration_certificate",
+        "buyer_identity",
+        "sale_certificate",
+        "address_proof",
+        "supporting_document",
+        "unknown",
+      ],
+      nullable: true,
+    };
+  }
 
   if (targetType === "registration" || targetType === "unknown") {
     Object.assign(baseProps, {
@@ -493,7 +548,7 @@ function buildResponseSchema(targetType: "registration" | "identity" | "sale" | 
   };
 }
 
-function buildPrompt(targetType: "registration" | "identity" | "sale" | "unknown"): string {
+function buildPrompt(targetType: "registration" | "identity" | "sale" | "unknown", includeDetectedKind = false): string {
   const sharedRules = [
     "Tu es un extracteur OCR strict pour des pièces administratives françaises d'immatriculation.",
     "Lis UNIQUEMENT les valeurs clairement visibles et lisibles sur l'image.",
@@ -523,7 +578,54 @@ function buildPrompt(targetType: "registration" | "identity" | "sale" | "unknown
     );
   }
 
+  if (includeDetectedKind) {
+    sharedRules.push(
+      "detectedDocumentKind : 'registration_certificate' (carte grise), 'buyer_identity' (CNI/passeport/permis/titre de séjour), 'sale_certificate' (certificat de cession), 'address_proof' (justificatif de domicile ou attestation d'hébergement), 'supporting_document' (autre pièce), ou null si indéterminable. Ne classe une pièce structurée que si c'est certain.",
+    );
+    if (targetType === "unknown") {
+      sharedRules.push(
+        "Si la pièce est un justificatif de domicile, extrais uniquement l'adresse complète visible (address) du titulaire du justificatif.",
+      );
+    }
+  }
+
   return sharedRules.join("\n");
+}
+
+const DETECTED_KIND_TO_DOCUMENT_TYPE: Partial<Record<VisionAiDetectedDocumentKind, DocumentType>> = {
+  registration_certificate: "registration",
+  buyer_identity: "identity",
+  sale_certificate: "sale",
+  address_proof: "address",
+};
+
+/** Normalise detectedDocumentKind (ou, à défaut, documentType) renvoyé par Gemini. */
+function normalizeDetectedKind(payload: RawVisionPayload): VisionAiDetectedDocumentKind | null {
+  const raw = typeof payload.detectedDocumentKind === "string" ? payload.detectedDocumentKind.trim().toLowerCase() : "";
+  const aliases: Record<string, VisionAiDetectedDocumentKind> = {
+    registration_certificate: "registration_certificate",
+    registration: "registration_certificate",
+    buyer_identity: "buyer_identity",
+    identity_document: "buyer_identity",
+    identity: "buyer_identity",
+    sale_certificate: "sale_certificate",
+    sale: "sale_certificate",
+    address_proof: "address_proof",
+    address: "address_proof",
+    supporting_document: "supporting_document",
+    other: "supporting_document",
+    unknown: "unknown",
+  };
+  if (raw) return aliases[raw] ?? null;
+  if (payload.documentType === "registration") return "registration_certificate";
+  if (payload.documentType === "identity") return "buyer_identity";
+  if (payload.documentType === "sale") return "sale_certificate";
+  return null;
+}
+
+/** Pièce localement non classée : type unknown ou déposée comme pièce complémentaire. */
+function isLocallyUnclassified(localResult: DocumentExtraction): boolean {
+  return localResult.documentType === "unknown";
 }
 
 function base64Url(input: string | Buffer): string {
@@ -727,6 +829,7 @@ function mapAndValidateVisionPayload(
   payload: RawVisionPayload,
   targetType: "registration" | "identity" | "sale" | "unknown",
   idRole: DocumentRole,
+  addressProof = false,
 ): {
   documentType: DocumentType;
   fields: Record<string, string>;
@@ -913,13 +1016,33 @@ function mapAndValidateVisionPayload(
     return { documentType: "sale", fields, providerFields };
   }
 
+  if (addressProof) {
+    // Justificatif de domicile : seule l'adresse (validée : CP 5 chiffres) est exploitée.
+    const address = validateAddress(payload.address ?? payload.deliveryAddress ?? payload.holderAddress);
+    if (address) {
+      if (idRole === "holder_identity") {
+        fields.holderAddress = address;
+        providerFields.holderAddress = address;
+      } else {
+        fields.deliveryAddress = address;
+        providerFields.deliveryAddress = address;
+      }
+    }
+    return { documentType: "address", fields, providerFields };
+  }
+
   return { documentType: "unknown", fields, providerFields };
 }
 
 function mergeWithLocalExtraction(
   localResult: DocumentExtraction,
   validated: { documentType: DocumentType; fields: Record<string, string>; providerFields: Record<string, string> },
+  mode: VisionAiMode = "fallback",
 ): { merged: DocumentExtraction; filledKeys: string[] } {
+  const always = mode === "always";
+  const assignedConfidence = always ? VISION_AI_ALWAYS_FIELD_CONFIDENCE : VISION_AI_MAX_CONFIDENCE;
+  // fallback : ne remplace qu'un champ local < 60 ; always : remplace tout champ local absent ou incertain (< 90).
+  const replaceBelow = always ? VISION_AI_PROTECT_LOCAL_CONFIDENCE : VISION_AI_LOW_CONFIDENCE_THRESHOLD;
   const fields = { ...localResult.fields };
   const fieldConfidence = { ...localResult.fieldConfidence };
   const conflicts = new Set(localResult.conflicts || []);
@@ -933,10 +1056,10 @@ function mergeWithLocalExtraction(
     const existingConfidence = fieldConfidence[key] ?? 0;
     // Never overwrite an already-valid high-confidence local OCR or MRZ field.
     if (existingValue && existingConfidence >= VISION_AI_PROTECT_LOCAL_CONFIDENCE) continue;
-    // Fill missing field, or replace low-confidence local field (< 60).
-    if (!existingValue || existingConfidence < VISION_AI_LOW_CONFIDENCE_THRESHOLD) {
+    // Fill missing field, or replace low-confidence local field (< 60 ; < 90 en mode always).
+    if (!existingValue || existingConfidence < replaceBelow) {
       fields[key] = value;
-      fieldConfidence[key] = VISION_AI_MAX_CONFIDENCE;
+      fieldConfidence[key] = assignedConfidence;
       if (existingConfidence < VISION_AI_PROTECT_LOCAL_CONFIDENCE) conflicts.delete(key);
       filledKeys.add(key);
     }
@@ -946,9 +1069,9 @@ function mergeWithLocalExtraction(
     const existingValue = providerFields[key]?.trim();
     const existingConfidence = providerConfidence[key] ?? 0;
     if (existingValue && existingConfidence >= VISION_AI_PROTECT_LOCAL_CONFIDENCE) continue;
-    if (!existingValue || existingConfidence < VISION_AI_LOW_CONFIDENCE_THRESHOLD) {
+    if (!existingValue || existingConfidence < replaceBelow) {
       providerFields[key] = value;
-      providerConfidence[key] = VISION_AI_MAX_CONFIDENCE;
+      providerConfidence[key] = assignedConfidence;
       if (existingConfidence < VISION_AI_PROTECT_LOCAL_CONFIDENCE) providerConflicts.delete(key);
       filledKeys.add(key);
     }
@@ -961,10 +1084,12 @@ function mergeWithLocalExtraction(
 
   const documentType: DocumentType =
     localResult.documentType !== "unknown" ? localResult.documentType : validated.documentType;
-  const nextConfidence = Math.min(
-    VISION_AI_MAX_CONFIDENCE,
-    Math.max(localResult.confidence ?? 0, 82),
-  );
+  const nextConfidence = always
+    ? Math.max(
+        localResult.confidence ?? 0,
+        Math.min(VISION_AI_ALWAYS_FIELD_CONFIDENCE, Math.max(localResult.confidence ?? 0, 82)),
+      )
+    : Math.min(VISION_AI_MAX_CONFIDENCE, Math.max(localResult.confidence ?? 0, 82));
   const warnings = [...new Set([...localResult.warnings, "Lecture complémentaire assistée : valeurs à vérifier avant validation."])];
 
   return {
@@ -1002,6 +1127,8 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
   const fetchImpl = options.fetchImpl ?? fetch;
   const logger = options.logger ?? defaultLogger;
   const config = resolveVisionAiConfig(env);
+  const mode = config.mode;
+  const always = mode === "always";
 
   const emit = (
     outcome: VisionAiOutcome,
@@ -1009,6 +1136,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
     filledKeys: string[],
     docType: string,
     errorCode?: string,
+    reclassification?: { from: string; to: string },
   ): VisionAiFallbackResult => {
     const provider: VisionAiProvider | "none" = config.enabled ? config.provider : "none";
     const entry: VisionAiFallbackLog = {
@@ -1023,6 +1151,8 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       filledKeysCount: filledKeys.length,
       filledKeys,
       ...(errorCode ? { errorCode } : {}),
+      mode,
+      ...(reclassification ? { reclassifiedFrom: reclassification.from, reclassifiedTo: reclassification.to } : {}),
     };
     logger(entry);
     return {
@@ -1034,6 +1164,8 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       provider,
       model: config.model,
       ...(errorCode ? { errorCode } : {}),
+      mode,
+      ...(reclassification ? { reclassifiedFrom: reclassification.from, reclassifiedTo: reclassification.to } : {}),
     };
   };
 
@@ -1046,20 +1178,28 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       filledKeys: [],
       provider: "none",
       model: config.model,
+      mode,
     };
   }
 
-  if (isSupportingDocumentSource(options.sourceFieldKey)) {
+  // Mode fallback : protection supporting_document inchangée (PR #14).
+  // Mode always : la pièce complémentaire est analysée pour permettre un reclassement.
+  if (!always && isSupportingDocumentSource(options.sourceFieldKey)) {
     return emit("skipped_supporting_document", "none", [], options.localResult.documentType);
   }
 
-  const triggerEval = evaluateVisionAiTrigger({
+  let triggerEval = evaluateVisionAiTrigger({
     localResult: options.localResult,
     role: options.role,
     identityRole: options.identityRole,
     sourceFieldKey: options.sourceFieldKey,
     ocrStatus: options.ocrStatus,
   });
+
+  if (always && !triggerEval.trigger) {
+    // Mode always : chaque document passe par Gemini, même si l'OCR local est complet.
+    triggerEval = { ...triggerEval, trigger: true, reason: "always_mode" };
+  }
 
   if (!triggerEval.trigger) {
     return {
@@ -1070,6 +1210,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       filledKeys: [],
       provider: config.provider,
       model: config.model,
+      mode,
     };
   }
 
@@ -1092,6 +1233,10 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
 
+  const locallyUnclassified = always && isLocallyUnclassified(options.localResult);
+  // En mode always, une pièce non classée localement reçoit le schéma complet + detectedDocumentKind.
+  const requestTargetType = locallyUnclassified ? "unknown" : triggerEval.targetType;
+
   try {
     const base64Data = Buffer.from(options.bytes.buffer, options.bytes.byteOffset, options.bytes.byteLength).toString("base64");
     const requestBody = {
@@ -1099,7 +1244,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
         {
           role: "user",
           parts: [
-            { text: buildPrompt(triggerEval.targetType) },
+            { text: buildPrompt(requestTargetType, always) },
             { inlineData: { mimeType: options.mimeType, data: base64Data } },
           ],
         },
@@ -1107,7 +1252,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       generationConfig: {
         temperature: 0,
         responseMimeType: "application/json",
-        responseSchema: buildResponseSchema(triggerEval.targetType),
+        responseSchema: buildResponseSchema(requestTargetType, always),
       },
     };
 
@@ -1160,15 +1305,62 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
     }
 
     const idRole = effectiveIdentityRole(options.role, options.identityRole, options.sourceFieldKey);
-    const validated = mapAndValidateVisionPayload(parsedPayload, triggerEval.targetType, idRole);
-    const { merged, filledKeys } = mergeWithLocalExtraction(options.localResult, validated);
 
-    if (!filledKeys.length) {
+    // Reclassement automatique (mode always uniquement) d'une pièce localement non classée.
+    let reclassifiedTo: DocumentType | null = null;
+    if (locallyUnclassified) {
+      const kind = normalizeDetectedKind(parsedPayload);
+      const mapped = kind ? DETECTED_KIND_TO_DOCUMENT_TYPE[kind] : undefined;
+      if (mapped && mapped !== options.localResult.documentType) reclassifiedTo = mapped;
+    }
+
+    const mappingTarget = reclassifiedTo
+      ? reclassifiedTo === "registration"
+        ? "registration"
+        : reclassifiedTo === "identity"
+          ? "identity"
+          : reclassifiedTo === "sale"
+            ? "sale"
+            : "unknown"
+      : requestTargetType;
+    const validated = mapAndValidateVisionPayload(
+      parsedPayload,
+      mappingTarget,
+      idRole,
+      reclassifiedTo === "address",
+    );
+    const { merged, filledKeys } = mergeWithLocalExtraction(options.localResult, validated, mode);
+
+    let finalExtraction = merged;
+    let reclassification: { from: string; to: string } | undefined;
+    if (reclassifiedTo) {
+      const hasValidatedFields =
+        Object.keys(validated.fields).length > 0 || Object.keys(validated.providerFields).length > 0;
+      // Reclasser seulement si Gemini a fourni au moins une valeur validée (classement « clair »).
+      if (hasValidatedFields || filledKeys.length > 0) {
+        finalExtraction = { ...merged, documentType: reclassifiedTo };
+        reclassification = {
+          from: isSupportingDocumentSource(options.sourceFieldKey)
+            ? "supporting_document"
+            : options.localResult.documentType,
+          to: reclassifiedTo,
+        };
+      }
+    }
+
+    if (!filledKeys.length && !reclassification) {
       return emit("no_gain", triggerEval.reason, [], validated.documentType);
     }
 
-    const res = emit("filled", triggerEval.reason, filledKeys, merged.documentType);
-    return { ...res, extraction: merged, used: true };
+    const res = emit(
+      "filled",
+      triggerEval.reason,
+      filledKeys,
+      finalExtraction.documentType,
+      undefined,
+      reclassification,
+    );
+    return { ...res, extraction: finalExtraction, used: true };
   } catch (error) {
     const isAbort =
       controller.signal.aborted ||
