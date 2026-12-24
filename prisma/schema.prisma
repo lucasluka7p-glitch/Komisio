@@ -55,6 +55,24 @@ enum DocumentKind {
   PROVIDER_FEEDBACK
 }
 
+enum OrderErrorCause {
+  RESELLER_HUMAN_ERROR
+  OCR_ERROR
+  HOLDER_MISMATCH
+  MISSING_OR_INVALID_DOCUMENT
+  LEGITIMATE_SIV24_REFUSAL
+  KOMISIO_BUG
+  DUPLICATE_RETRY_ATTEMPT
+  ABANDONED_ORDER
+  CORRECTED_AND_ACCEPTED
+}
+
+enum ErrorCauseConfidence {
+  AUTO_CONFIRMED
+  AUTO_PRESUMED
+  MANUAL_VERIFIED
+}
+
 model User {
   id           String    @id @default(cuid())
   telegramId   String?   @unique
@@ -148,10 +166,24 @@ model Order {
   providerCancellation ProviderCancellation?
   supplierDispatches SupplierDispatch[]
   presidentSivSubmissions PresidentSivSubmission[]
+  errorCause              OrderErrorCause?
+  errorCauseConfidence    ErrorCauseConfidence?
+  errorCauseRule          String?
+  errorCauseSignals       Json?
+  errorCauseUpdatedAt     DateTime?
+  errorCauseLockedByHuman Boolean               @default(false)
+  errorCauseReviewedById  String?
+  errorCauseVersion       Int                   @default(0)
+  rootOrderId             String?
+  rootOrder               Order?                @relation("OrderRetryChain", fields: [rootOrderId], references: [id], onDelete: SetNull)
+  retryChildren           Order[]               @relation("OrderRetryChain")
+  underlyingErrorCause    OrderErrorCause?
 
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([errorCause, createdAt], map: "Order_errorCause_createdAt_idx")
+  @@index([rootOrderId], map: "Order_rootOrderId_idx")
 }
 
 model ClientServicePrice {
@@ -440,12 +472,20 @@ model PresidentSivSubmission {
   feedbackState Json @default("{}")
   supplierAmountCents Int?
   submittedAt DateTime?
+  errorCause             OrderErrorCause?
+  errorCauseConfidence   ErrorCauseConfidence?
+  errorCauseRule         String?
+  errorCauseSignals      Json?
+  errorCauseUpdatedAt    DateTime?
+  firstFailureHttpStatus Int?
+  firstFailureCode       String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@unique([orderId,configVersion])
   @@unique([configVersion,externalReference])
   @@index([status,createdAt])
   @@index([nextSyncAt])
+  @@index([errorCause, createdAt], map: "PresidentSivSubmission_errorCause_createdAt_idx")
 }
 
 model SupplierDispatch {
