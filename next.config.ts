@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { securityHeaderRules } from "./lib/http-security-headers";
 const config: NextConfig = {
   poweredByHeader: false,
   output: "standalone",
@@ -7,19 +8,7 @@ const config: NextConfig = {
   },
   experimental: { cpus: 2 },
   async headers() {
-    return [
-      {
-        source: "/(.*)",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=()",
-          },
-        ],
-      },
-    ];
+    return securityHeaderRules();
   },
 };
 export default config;
