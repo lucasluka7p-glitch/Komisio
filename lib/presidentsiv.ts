@@ -74,10 +74,12 @@ function plateKind(value:string):'SIV'|'FNI'|'CYCLO'|null{
 /** Split only an explicit single French postcode and an unambiguous trailing city. */
 export function splitPresidentSivFrenchAddress(input:string):{ligne1:string;codePostal:string;ville:string}|null{
  const raw=text(input),matches=[...raw.matchAll(/(?<!\d)\d{5}(?!\d)/g)];if(matches.length!==1)return null;
- const reverse=/^(.+?)[,;]\s*([\p{L}\p{M}\s'’.-]+)[,;]\s*(\d{5})\s*$/u.exec(raw);
- if(reverse&&/\p{L}/u.test(reverse[1])&&!/\b(?:CEDEX|BP|CS)\b/i.test(reverse[2]))return {ligne1:reverse[1].trim(),ville:upper(reverse[2]),codePostal:reverse[3]};
- const match=matches[0],ligne1=raw.slice(0,match.index).replace(/[\s,;]+$/g,'').trim(),ville=raw.slice(match.index!+5).replace(/^[\s,;]+/g,'').replace(/[,;]\s*FRANCE$/i,'').trim();
- if(!ligne1||!/\p{L}/u.test(ligne1)||!ville||!/^[\p{L}\p{M}\s'’.-]+$/u.test(ville)||/\b(?:CEDEX|BP|CS)\b/i.test(ville))return null;
+ const cleanCity=(value:string)=>value.replace(/^[\s,;]+/g,'').replace(/(?:[\s,;(]+)?FRANCE\s*\)?$/i,'').replace(/[\s,;]+$/g,'').trim();
+ const validCity=(value:string)=>!!value&&(/^[\p{L}\p{M}\s'’.-]+$/u.test(value)||/^(?:PARIS|LYON|MARSEILLE)\s+(?:0?[1-9]|1\d|20)(?:ER|ERE|E|EME)?$/i.test(value))&&!/\b(?:CEDEX|BP|CS)\b/i.test(value);
+ const reverse=/^(.+?)[,;]\s*([\p{L}\p{M}\s'’.-]+)[,;]\s*(\d{5})(?:(?:[\s,;(]+)?FRANCE\s*\)?)?\s*$/iu.exec(raw);
+ if(reverse&&reverse[1].trim().length>=3&&/\p{L}{2}/u.test(reverse[1])&&validCity(cleanCity(reverse[2])))return {ligne1:reverse[1].trim(),ville:upper(cleanCity(reverse[2])),codePostal:reverse[3]};
+ const match=matches[0],ligne1=raw.slice(0,match.index).replace(/[\s,;\-]+$/g,'').trim(),ville=cleanCity(raw.slice(match.index!+5));
+ if(!ligne1||ligne1.length<3||!/\p{L}{2}/u.test(ligne1)||!validCity(ville))return null;
  return {ligne1,codePostal:match[0],ville:upper(ville)};
 }
 class Builder{
@@ -133,7 +135,7 @@ function initialValues(order:Order,contract:Contract):Record<string,string>{
     else if(/^(?:0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])$/.test(values.lieuNaissanceDepartement||''))values.neEtranger='false';
   }
   const addressSource=contract==='WW'?source.holderAddress:source.deliveryAddress;
-  if(typeof addressSource==='string'){if(!/\b\d{5}\b/.test(addressSource)&&/\b\d{1,5}\s+(?:rue|avenue|boulevard|bd|chemin|route|impasse|allée|allee|place|quai|cours)\b/i.test(addressSource))values.adresseLigne1 ||= text(addressSource);const address=splitPresidentSivFrenchAddress(addressSource);if(address){values.adresseLigne1 ||= address.ligne1;values.adresseCodePostal ||= address.codePostal;values.adresseVille ||= address.ville;}if(contract==='WW'&&/(?:^|[\s,;])FRANCE$/i.test(addressSource))values.adressePays ||= 'France';}
+  if(typeof addressSource==='string'){if(!/\b\d{5}\b/.test(addressSource)&&/\b\d{1,5}\s+(?:rue|avenue|boulevard|bd|chemin|route|impasse|allée|allee|place|quai|cours)\b/i.test(addressSource))values.adresseLigne1 ||= text(addressSource);const address=splitPresidentSivFrenchAddress(addressSource);if(address){values.adresseLigne1 ||= address.ligne1;values.adresseCodePostal ||= address.codePostal;values.adresseVille ||= address.ville;}else{const pcMatches=[...text(addressSource).matchAll(/(?<!\d)\d{5}(?!\d)/g)];if(pcMatches.length===1){const before=text(addressSource).slice(0,pcMatches[0].index).replace(/[\s,;\-]+$/g,'').trim(),after=text(addressSource).slice(pcMatches[0].index!+5).replace(/(?:[\s,;(]+)?FRANCE\s*\)?$/i,'').trim();if(before.length>=3&&/\p{L}{2}/u.test(before)&&!after){values.adresseLigne1 ||= before;values.adresseCodePostal ||= pcMatches[0][0];}}}if(contract==='WW'&&/(?:^|[\s,;])FRANCE$/i.test(addressSource))values.adressePays ||= 'France';}
  }else if(contract==='DA'){
   copy('numeroFormule','formulaNumber');copy('dateCi','certificateIssueDate');copy('identiteProfessionnel','holderIdentity');
  }else if(contract==='CESSION'){

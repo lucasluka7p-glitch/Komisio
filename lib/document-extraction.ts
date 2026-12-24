@@ -17,7 +17,7 @@ const providerExistingFieldKeys = ['registration', 'vin', 'formulaNumber', 'hold
 export const providerOcrFieldKeys = ['cpiOrderNumber','saleBuyerFullName','purchaseProfessionalName','purchaseProfessionalSiret','purchaseRegistration','purchaseVin','recordedBuyerLastName','recordedBuyerFirstName','recordedBuyerPersonType','recordedRegistration',...providerExistingFieldKeys, 'buyerPersonType', 'buyerSex', 'buyerBirthDepartment', 'buyerBirthCountry', 'holderSex', 'holderBirthPlace', 'holderBirthDepartment', 'holderBirthCountry', 'certificateIssueDate', 'holderPersonType', 'oldCoHolderCount', 'marque', 'nomCommercial', 'tvv', 'categorieCe', 'genreNational', 'energie', 'carrosserieCe', 'carrosserieNational', 'cylindree', 'puissanceNette', 'ptTechnique', 'ptac', 'ptra', 'ptEnService', 'ptav', 'placesAssises', 'placesDebout', 'numeroReception', 'niveauSonore', 'vitesseMoteur', 'co2'] as const;
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toUpperCase();
 const tidy = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-const labelLike = /^(?:[A-Z](?:\.?\d[A-Z]?)?[\s.:|)]|NOM\b|PRENOMS?\b|DATE\b|LIEU\b|ADRESSE\b|SEXE\b|TAILLE\b|NATIONALITE\b|SIGNATURE\b|NUMERO\b|N[°O]\b|CODE POSTAL\b|COMMUNE\b|CARTE\b|AUTORITE\b|VALIDIT|NE[ (]|DELIVR)/;
+const labelLike = /^(?:(?:[A-Z]\.?\d[A-Z]?|[A-LN-Z])[\s.:|)]|NOM\b|PRENOMS?\b|DATE\b|LIEU\b|ADRESSE\b|SEXE\b|TAILLE\b|NATIONALITE\b|SIGNATURE\b|NUMERO\b|N[°O]\b|CODE POSTAL\b|COMMUNE\b|CARTE\b|AUTORITE\b|VALIDIT|NE[ (]|DELIVR)/;
 function linesOf(text: string) {
   return splitLabelledText(text.slice(0, 500000),false).split(/\r?\n/).flatMap(line => line.split(/\t+|\s{3,}/)).map(tidy).filter(Boolean);
 }
@@ -235,7 +235,7 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     const labelled = vehicle.includes('IMMATRICULATION') &&
       /NUMERODESERIE|NUMEROVIN|IDENTIFICATIONDUVEHICULE|NUMERODIDENTIFICATION/.test(vehicle);
     if (labelled && (type !== 'sale' || !receipt)) {
-      const plates = [...new Set([...section.matchAll(/\b([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})\b/g)]
+      const plates = [...new Set([...section.matchAll(/\b([A-HJ-NP-TV-Z]{2})[ -]?(\d{3})[ -]?([A-HJ-NP-TV-Z]{2})\b/g)]
         .map(m => m[1] + '-' + m[2] + '-' + m[3]))];
       const vins = [...new Set([...section.matchAll(/\b[A-HJ-NPR-Z0-9]{17}\b/g)]
         .map(m => m[0]).filter(v => /[A-Z]/.test(v) && /\d/.test(v)))];
@@ -252,7 +252,7 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
   }
   if (type === 'registration') {
     // Form columns and EU tags may share one OCR line. Keep their values separate.
-    lines = lines.flatMap(line => line.split(/\s+(?=(?:[ABEIJGK]\s*[.:)]|C\s*[. ]\s*[134](?:\.\d)?\b|[PDFJSUV]\s*[. ]\s*\d\b))/)).map(tidy).filter(Boolean);
+    lines = lines.flatMap(line => line.split(/\s+(?=(?:[ABEIJGK]\s*[.:)]|(?:\(\s*)?C\s*[., ]?\s*[134](?:[aA]|\.\d)?\b|[PDFJSUV]\s*[. ]\s*\d\b))/)).map(tidy).filter(Boolean);
     const plate = (value: string) => {
       const token = normalize(value).replace(/[‐‑‒–—−]/g, '-').match(/^[A-Z]{2}[\s-]?\d{3}[\s-]?[A-Z]{2}(?![A-Z0-9])|^\d{1,4}\s?[A-Z]{1,3}\s?\d{2,3}(?![A-Z0-9])/ )?.[0];
       const compact = token?.replace(/[\s-]/g, '');
@@ -260,7 +260,10 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     };
     const explicitPlate = labelled(lines, [/^A\s*[.:|)]?\s+/, /^A\s*[.:|)]\s*/, /^(?:IMMATRICULATION|PLAQUE(?: D[' ]IMMATRICULATION)?)\s*[:|=-]\s*/]);
     const validPlates=explicitPlate.map(plate).filter((v):v is string=>!!v);
-    put('registration', validPlates.length ? validPlates : [...normalize(text).replace(/[‐‑‒–—−]/g,'-').matchAll(/\b[A-Z]{2}[- ]\d{3}[- ][A-Z]{2}\b/g)].map(m => m[0]), plate);
+    const fallbackPlates = [...normalize(text).replace(/[‐‑‒–—−]/g,'-').matchAll(/\b([A-HJ-NP-TV-Z]{2})([- ])(\d{3})\2([A-HJ-NP-TV-Z]{2})\b/g)]
+      .filter(m => m[2] === '-' || !/^(?:DE|LA|LE|EN|ET|NE|SE|CE|SA|MA|TA|PAR)$/.test(m[1]) && !/^(?:DE|LA|LE|EN|ET|KM|KG|GR|CV|CH|KW|CC|CM|MM|DB|MN|ER|ME)$/.test(m[4]))
+      .map(m => m[1] + '-' + m[3] + '-' + m[4]);
+    put('registration', validPlates.length ? validPlates : fallbackPlates, plate);
     const vin = (v: string) => {
       const token = normalize(v).match(/^[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])/ )?.[0]; return token || null;
     };
@@ -276,29 +279,50 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     put('formulaNumber', formulas.length ? formulas : [...normalize(text).matchAll(/\b[12]\d{3}[A-Z]{2}\d{5}\b/g)].map(m => m[0]), v => normalize(v).replace(/\s/g, '').match(/^\d{4}[A-Z]{2}\d{5}(?![A-Z0-9])/ )?.[0] || null);
     for (const key of ['registration', 'vin', 'formulaNumber'] as const) {
       const candidates = [...new Set(opticalVehicle.map(value => value[key]).filter((value): value is string => !!value))];
-      if (candidates.length === 1 && (!fields[key] || fields[key] === candidates[0] || key === 'formulaNumber' && !formulas.length)) {
+      if (candidates.length === 1 && (!fields[key] || fields[key] === candidates[0] || (key === 'formulaNumber' && !formulas.length) || (key === 'registration' && (!validPlates.length || /[IOU]/.test(fields[key]))))) {
         fields[key] = candidates[0]; fieldConfidence[key] = 99;
         const index = conflicts.indexOf(key); if (index >= 0) conflicts.splice(index, 1);
       } else if (candidates.length > 1 || (candidates.length === 1 && fields[key] !== candidates[0])) {
         delete fields[key]; if (!conflicts.includes(key)) conflicts.push(key);
       }
     }
-    put('holderIdentity', labelled(lines, [/^C\s*[. ]\s*1\s*[:|=-]?\s*/, /^(?:TITULAIRE|IDENTITE DU TITULAIRE)\s*[:|=-]\s*/], 3, next => /^[\p{L}][\p{L}\s'’&.-]*$/u.test(next) && !/^(?:CERTIFICAT|COUPON|DATE|ADRESSE)\b/i.test(normalize(next)) && !holderStop.test(normalize(next))), value => {
-      let clean = tidy(value);
-      // C.4a may share the row of C.1: its printed sentence never belongs to a name.
-      const stop = normalize(clean).search(/\bC\s*[. ]\s*4|EST\s?LE\s?PROPRIETAIRE/);
-      if (stop >= 0 && normalize(clean).length === clean.length) clean = tidy(clean.slice(0, stop));
-      return clean.length >= 2 && /\p{L}{2}/u.test(clean) && !/\d{2}[ /.-]\d{2}[ /.-]\d{4}|\b\d{5}\b/.test(clean) && !/^https?:|^\/|[<>{}]/i.test(clean) ? clean : null;
+    const holderLabelPatterns = [/^(?:\(\s*)?C\s*[., ]?\s*1(?:\s*\))?\s*[.:|=-]?\s*/, /^(?:TITULAIRE|IDENTITE DU TITULAIRE)\s*[:|=-]\s*/];
+    const holderCivilityRe = /^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME)\s+/i;
+    const rawHolders = labelled(lines, holderLabelPatterns, 3, next => /^[\p{L}][\p{L}\s'’&.-]*$/u.test(next) && !/^(?:CERTIFICAT|COUPON|DATE|ADRESSE|IMMATRICULATION)\b/i.test(normalize(next)) && !holderStop.test(normalize(next)));
+    let holderCivilityFound = false;
+    const cleanedHolders: string[] = [];
+    for (const rawValue of rawHolders) {
+      let clean = tidy(rawValue);
+      // C.4a / C.3 / D.1 may share the row of C.1: their printed labels/sentences never belong to a name.
+      clean = tidy(clean.replace(/\s*(?:\bC\s*[., ]?\s*[34](?:[aA]|\.\d)?\b|\bD\s*[., ]\s*1\b|EST\s+(?:LE|LA)\s+PROPRI[ÉE]TAIRE[\s\S]*|PROPRI[ÉE]TAIRE\s+DU\s+V[ÉE]HICULE[\s\S]*)[\s\S]*$/i, ''));
+      if (holderCivilityRe.test(clean)) {
+        holderCivilityFound = true;
+        clean = tidy(clean.replace(holderCivilityRe, ''));
+      }
+      if (clean.length >= 2 && /\p{L}{2}/u.test(clean) && !/\d{2}[ /.-]\d{2}[ /.-]\d{4}|\b\d{5}\b/.test(clean) && !/^https?:|^\/|[<>{}]/i.test(clean)) {
+        cleanedHolders.push(clean);
+      }
+    }
+    // Top C.1 and detachable coupon C.1 can repeat the same holder (sometimes with
+    // surname only on the coupon). Keep the fullest compatible value instead of conflicting.
+    const collapsedHolders = cleanedHolders.filter((candidate, _idx, all) => {
+      const normCand = normalize(candidate);
+      return !all.some(other => other !== candidate && normalize(other).length > normCand.length && normalize(other).startsWith(normCand + ' '));
     });
-    if (!providerFields.holderPersonType && !providerConflicts.includes('holderPersonType') && fields.holderIdentity && confidence >= 80) {
-      const company = /\b(?:SASU|SAS|SARL|EURL|SCI|SNC|SELARL|SOCIETE|ASSOCIATION)\b/.test(normalize(fields.holderIdentity));
-      const printed = lines.findIndex(line => /^C\s*[. ]\s*1\s*[:|=-]?/.test(normalize(line)));
-      const firstRow=printed>=0?lines[printed].replace(/^C\s*[. ]\s*1\s*[:|=-]?\s*/i,''):'';
+    put('holderIdentity', collapsedHolders);
+    if (!providerFields.holderPersonType && !providerConflicts.includes('holderPersonType') && fields.holderIdentity && confidence >= 65) {
+      const normHolder = normalize(fields.holderIdentity);
+      const company = /\b(?:SASU|SAS|SARL|EURL|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS)\b/.test(normHolder);
+      const commercial = /\b(?:SA|GARAGE|AUTO|AUTOMOBILES|AUTOS|MOTORS|CAR|CARS|LOCATION|LEASING|CREDIPAR|DIAC|RCI|ARVAL|ALD|LEASEPLAN|FINANCE|GROUPE|HOLDING|TRANSPORT|TRANSPORTS|SERVICES|MOBILITY|RENT|FLEET|COMMERCE|NEGOCE|DISTRIBUTION|AGENCE|CABINET|COMPAGNIE|ENTREPRISE|IMPORT|EXPORT)\b/.test(normHolder);
+      const printed = lines.findIndex(line => /^(?:\(\s*)?C\s*[., ]?\s*1(?:\s*\))?\s*[.:|=-]?/.test(normalize(line)));
+      const firstRow=printed>=0?lines[printed].replace(/^(?:\(\s*)?C\s*[., ]?\s*1(?:\s*\))?\s*[.:|=-]?\s*/i,''):'';
       const rows=firstRow?[firstRow,lines[printed+1]||'']:[lines[printed+1]||'',lines[printed+2]||''];
       const twoNameRows = printed >= 0 && rows.every(row=>!!personalName(row)) && rows.join(' ')===fields.holderIdentity;
-      if (company || twoNameRows) {
+      const words = fields.holderIdentity.split(/\s+/).filter(Boolean);
+      const singleLinePerson = !commercial && !/\d|[&/]/.test(fields.holderIdentity) && words.length >= 2 && words.length <= 5 && words.every(w => /^[\p{L}][\p{L}'’-]*$/u.test(w));
+      if (company || holderCivilityFound || twoNameRows || singleLinePerson) {
         providerFields.holderPersonType = company ? 'MORALE' : 'PHYSIQUE';
-        providerConfidence.holderPersonType = company ? confidence : 75;
+        providerConfidence.holderPersonType = company ? confidence : Math.max(75, Math.min(confidence, 90));
         warnings.push('Type de l’ancien titulaire proposé depuis C.1 : à vérifier dans le récapitulatif.');
       }
     }
@@ -414,12 +438,20 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
         put(lastKey, namesLast, personalName); put(firstKey, namesFirst, personalName); put(permitted === 'buyer_identity' ? 'buyerBirthDate' : 'birthDate', birthDates, isoDate);
         if(checkedDates.length===1&&fields[permitted==='buyer_identity'?'buyerBirthDate':'birthDate'])fieldConfidence[permitted==='buyer_identity'?'buyerBirthDate':'birthDate']=99;
         if (permitted === 'buyer_identity') {
-          if(type==='identity'&&confidence>=65&&fields.buyerLastName&&fields.buyerFirstName&&fields.buyerBirthDate){providerFields.buyerPersonType='PHYSIQUE';providerConfidence.buyerPersonType=confidence;}
+          const idConfidence = Math.max(confidence, fieldConfidence.buyerLastName || 0, fieldConfidence.buyerFirstName || 0, fieldConfidence.buyerBirthDate || 0);
+          if(type==='identity'&&idConfidence>=65&&fields.buyerLastName&&fields.buyerFirstName){providerFields.buyerPersonType='PHYSIQUE';providerConfidence.buyerPersonType=idConfidence;}
           put('buyerBirthPlace', places, place); put('deliveryAddress', addresses, address); if (fields.deliveryAddress) warnings.push('Adresse de livraison proposée depuis la pièce de l’acquéreur : à confirmer dans le récapitulatif.');
-          putProvider('buyerSex', labelled(lines, [/^(?:SEXE|SEX)(?:\s*\/\s*SEX)?\s*[:|=-]?\s*/]), value => {
-            const normalized = normalize(tidy(value));
-            return /^(?:M|MASCULIN)$/.test(normalized) ? 'M' : /^(?:F|FEMININ)$/.test(normalized) ? 'F' : null;
-          });
+          const opticalSex = [...new Set(optical.map(v => v.sex).filter((v): v is 'M' | 'F' => !!v))];
+          const labelledSex = labelled(lines, [/^(?:SEXE|SEX)(?:\s*\/\s*SEX)?\s*[:|=-]?\s*/]);
+          if (opticalSex.length === 1) {
+            providerFields.buyerSex = opticalSex[0];
+            providerConfidence.buyerSex = 99;
+          } else {
+            putProvider('buyerSex', labelledSex, value => {
+              const normalized = normalize(tidy(value));
+              return /^(?:M|MASCULIN|H|HOMME)(?:\b|$)/.test(normalized) ? 'M' : /^(?:F|FEMININ|FEMME)(?:\b|$)/.test(normalized) ? 'F' : null;
+            });
+          }
           const explicitDepartments = labelled(providerLines, [/^DEPARTEMENT DE NAISSANCE\s*[:|=-]\s*/]);
           const placeDepartments = places.map(value => value.match(/\((\d{2,3}|2[AB])\)\s*$/i)?.[1]).filter((value): value is string => !!value);
           putProvider('buyerBirthDepartment', [...explicitDepartments, ...placeDepartments], departmentCode);
@@ -433,7 +465,9 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
         // These identity facts describe the expressly assigned WW holder only.
         putProvider('lastName',namesLast,personalName);putProvider('firstName',namesFirst,personalName);putProvider('birthDate',birthDates,isoDate);
         putProvider('holderBirthPlace',places,place);
-        putProvider('holderSex',labelled(lines,[/^(?:SEXE|SEX)(?:\s*\/\s*SEX)?\s*[:|=-]?\s*/]),value=>/^(?:M|MASCULIN)$/.test(normalize(value))?'M':/^(?:F|FEMININ)$/.test(normalize(value))?'F':null);
+        const opticalHolderSex=[...new Set(optical.map(v=>v.sex).filter((v):v is 'M'|'F'=>!!v))];
+        if(opticalHolderSex.length===1){providerFields.holderSex=opticalHolderSex[0];providerConfidence.holderSex=99;}
+        else putProvider('holderSex',labelled(lines,[/^(?:SEXE|SEX)(?:\s*\/\s*SEX)?\s*[:|=-]?\s*/]),value=>/^(?:M|MASCULIN|H|HOMME)(?:\b|$)/.test(normalize(value))?'M':/^(?:F|FEMININ|FEMME)(?:\b|$)/.test(normalize(value))?'F':null);
         putProvider('holderBirthDepartment',[...labelled(providerLines,[/^DEPARTEMENT DE NAISSANCE\s*[:|=-]\s*/]),...places.map(value=>value.match(/\((\d{2,3}|2[AB])\)\s*$/i)?.[1]).filter((v):v is string=>!!v)],departmentCode);
         putProvider('holderBirthCountry',labelled(providerLines,[/^PAYS DE NAISSANCE\s*[:|=-]\s*/]),personalName);
       }

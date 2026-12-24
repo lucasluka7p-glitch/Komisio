@@ -47,3 +47,72 @@ export function whatsappPhone(value: string) {
 }
 
 export const whatsappAutomaticHelp='*Komisio · Dépôt automatique*\n\n1. Envoyez cg, ww ou services.\n2. Ajoutez les photos/PDF et les informations en un message.\n3. Le dossier complet est transmis automatiquement.\n\nstatut 1042 · modifier #1042 · annuler 1042\nGuide détaillé : guide.';
+
+const sortedServiceKeys = Object.keys(whatsappServices).sort((a, b) => b.length - a.length);
+
+/** Extract a leading start/procedure command from a media caption (exact, multi-line, or single-line prefix) while preserving remaining text for intake parsing. */
+export function parseMediaCaptionCommand(rawText: string) {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { command: null as ReturnType<typeof whatsappCommand>, remainingCaption: '' };
+  const exact = whatsappCommand(trimmed);
+  if (exact?.command === 'start') return { command: exact, remainingCaption: '' };
+  if (trimmed.includes('\n')) {
+    const [first, ...rest] = trimmed.split(/\r?\n/);
+    const start = whatsappCommand(first);
+    if (start?.command === 'start') return { command: start, remainingCaption: rest.join('\n').trim() };
+  }
+  const hasSlash = trimmed.startsWith('/');
+  const body = hasSlash ? trimmed.slice(1) : trimmed;
+  const normalized = body.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  for (const key of sortedServiceKeys) {
+    if (!normalized.startsWith(key)) continue;
+    const nextChar = normalized[key.length];
+    if (nextChar && !/^[\s,:;\-–]$/.test(nextChar)) continue;
+    const rest = body.slice(key.length).replace(/^[\s,:;\-–]+/, '').trim();
+    if (rest) {
+      return {
+        command: { command: 'start' as const, serviceId: whatsappServices[key], argument: '' },
+        remainingCaption: rest,
+      };
+    }
+  }
+  return { command: exact, remainingCaption: trimmed };
+}
+
+export type AutoSwitchDraftCandidate = {
+  status: string;
+  serviceId: string;
+  replacesOrderId?: string | null;
+  reviewedVersion?: number | null;
+  customerName?: string | null;
+  createdAt: Date | string;
+  fields?: unknown;
+  ocrState?: unknown;
+};
+
+const AUTO_SWITCH_WINDOW_MS = 15 * 60 * 1000;
+
+/** Allow switching a brand-new unsubmitted draft to an explicitly requested procedure during a multi-message burst (e.g. photo followed immediately by "ecra" + PDF). */
+export function canAutoSwitchDraftProcedure(
+  draft: AutoSwitchDraftCandidate,
+  targetServiceId: string,
+  nowMs = Date.now(),
+): boolean {
+  if (draft.status !== 'OPEN' || !targetServiceId || draft.serviceId === targetServiceId) return false;
+  if (draft.replacesOrderId || draft.reviewedVersion != null || draft.customerName?.trim()) return false;
+  const createdMs = draft.createdAt instanceof Date ? draft.createdAt.getTime() : new Date(draft.createdAt).getTime();
+  if (!Number.isFinite(createdMs) || nowMs - createdMs > AUTO_SWITCH_WINDOW_MS) return false;
+  const state = (draft.ocrState && typeof draft.ocrState === 'object' ? draft.ocrState : {}) as {
+    providerAnswers?: Record<string, string>;
+    automatic?: Record<string, string>;
+  };
+  const providerAnswersCount = Object.values(state.providerAnswers || {}).filter(v => typeof v === 'string' && v.trim()).length;
+  if (providerAnswersCount > 0) return false;
+  const fields = (draft.fields && typeof draft.fields === 'object' ? draft.fields : {}) as Record<string, string>;
+  const automatic = state.automatic || {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    if (automatic[k] !== v) return false;
+  }
+  return true;
+}

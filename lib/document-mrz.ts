@@ -1,5 +1,5 @@
 /** ICAO optical zones are data, not proof of authenticity. Never return ID numbers. */
-export type MrzIdentity = { lastName: string; firstName: string; birthDate: string };
+export type MrzIdentity = { lastName: string; firstName: string; birthDate: string; sex?: 'M' | 'F' };
 const weights = [7, 3, 1];
 export function mrzCheckDigit(value: string) {
   return String([...value].reduce((sum, char, index) => sum + (char === '<' ? 0 : /\d/.test(char) ? Number(char) : char.charCodeAt(0) - 55) * weights[index % 3], 0) % 10);
@@ -40,22 +40,23 @@ export function mrzIdentities(text: string): MrzIdentity[] {
     for (const length of lengths) {
     const a = fitLength(raw[i], length), b = fitLength(raw[i + 1], length), c = length === 30 ? fitLength(raw[i + 2], length) : raw[i + 2];
     if (!a || !b) continue;
-    let name: ReturnType<typeof names> = null, rawDate = '', valid = false;
+    let name: ReturnType<typeof names> = null, rawDate = '', rawSex = '', valid = false;
     if (a.length === 30 && b.length === 30 && c?.length === 30) {
-      rawDate = numeric(b.slice(0, 6)); name = names(c);
+      rawDate = numeric(b.slice(0, 6)); rawSex = b[7] || ''; name = names(c);
       valid = checked(a.slice(5, 14), numeric(a[14])) && checked(rawDate, numeric(b[6])) && checked(numeric(b.slice(8, 14)), numeric(b[14])) && checked(a.slice(5) + b.slice(0, 7) + b.slice(8, 15) + b.slice(18, 29), numeric(b[29]));
     } else if (a.length === 44 && b.length === 44) {
-      rawDate = numeric(b.slice(13, 19)); name = names(a.slice(5));
+      rawDate = numeric(b.slice(13, 19)); rawSex = b[20] || ''; name = names(a.slice(5));
       valid = checked(b.slice(0, 9), numeric(b[9])) && checked(rawDate, numeric(b[19])) && checked(numeric(b.slice(21, 27)), numeric(b[27])) && checked(b.slice(0, 10) + b.slice(13, 20) + b.slice(21, 43), numeric(b[43]));
     } else if (a.length === 36 && b.length === 36 && a.startsWith('IDFRA') && checked(b.slice(0, 12), numeric(b[12]))) {
-      rawDate = numeric(b.slice(27, 33)); name = names(a.slice(5, 30).replace(/<+$/, '') + '<<' + b.slice(13, 27));
+      rawDate = numeric(b.slice(27, 33)); rawSex = b[34] || ''; name = names(a.slice(5, 30).replace(/<+$/, '') + '<<' + b.slice(13, 27));
       valid = checked(rawDate, numeric(b[33]));
     } else if (a.length === 36 && b.length === 36) {
-      rawDate = numeric(b.slice(13, 19)); name = names(a.slice(5));
+      rawDate = numeric(b.slice(13, 19)); rawSex = b[20] || ''; name = names(a.slice(5));
       valid = checked(b.slice(0, 9), numeric(b[9])) && checked(rawDate, numeric(b[19])) && checked(numeric(b.slice(21, 27)), numeric(b[27])) && checked(b.slice(0, 10) + b.slice(13, 20) + b.slice(21, 35), numeric(b[35]));
     }
     const birthDate = valid ? birthday(rawDate) : null;
-    if (name && birthDate) result.push({ ...name, birthDate });
+    const sex = rawSex === 'M' || rawSex === 'F' ? rawSex : undefined;
+    if (name && birthDate) result.push({ ...name, birthDate, ...(sex ? { sex } : {}) });
     }
   }
   return [...new Map(result.map(value => [JSON.stringify(value), value])).values()];

@@ -1,3 +1,4 @@
+import { frenchBirthDistrict } from './paris-arrondissement';
 /** Suggestions from explicit dossier facts. Never derive civilité from a name,
  * birthplace from delivery, or a future co-owner choice from an old certificate. */
 const plainName = (value: string) => /^[\p{L}][\p{L}\s'’-]{0,100}$/u.test(value.trim());
@@ -31,19 +32,49 @@ export function splitPostalTown(value: string) {
   if (/\b(?:CEDEX|BP|CS)\b/i.test(ville)) return null;
   return {ville:ville.toUpperCase(),codePostal:match[1] || match[4]};
 }
+function inferHolderPersonType(identity: string, siret?: string): 'PHYSIQUE' | 'MORALE' | null {
+  if (siret?.trim()) return 'MORALE';
+  const clean = identity.trim();
+  if (!clean) return null;
+  const upper = normal(clean);
+  if (/\b(?:SASU|SAS|SARL|EURL|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS)\b/.test(upper)) return 'MORALE';
+  if (/^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME)\s+/i.test(clean)) return 'PHYSIQUE';
+  if (/\d|[&/]/.test(clean) || /\b(?:SASU|SAS|SARL|EURL|SA|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS|GARAGE|AUTO|AUTOMOBILES|AUTOS|MOTORS|CAR|CARS|LOCATION|LEASING|CREDIPAR|DIAC|RCI|ARVAL|ALD|LEASEPLAN|FINANCE|GROUPE|HOLDING|TRANSPORT|TRANSPORTS|SERVICES|MOBILITY|RENT|FLEET|COMMERCE|NEGOCE|DISTRIBUTION|AGENCE|CABINET|COMPAGNIE|ENTREPRISE|IMPORT|EXPORT)\b/.test(upper)) return null;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2 && words.length <= 5 && words.every(w => /^[\p{L}][\p{L}'’-]*$/u.test(w))) return 'PHYSIQUE';
+  return null;
+}
 export function suggestProviderValues(values: Record<string,string>, contract: string): string[] {
   const issues: string[] = [];
   const typeKey = ['CTVO_SIV_PRO','ECRA'].includes(contract)?'nouveauType':['WW','IMMAT_NEUF'].includes(contract)?'typePersonne':contract==='CESSION'?'acquereurType':null;
   if (typeKey && !values[typeKey]) {
     const company = values[contract==='CESSION'?'acqRaisonSociale':'raisonSociale'] || values[contract==='CESSION'?'acqSiret':'siret'];
     const last=values[contract==='CESSION'?'acqNom':'nomNaissance'] || '', first=values[contract==='CESSION'?'acqPrenom':contract==='WW'?'prenom':'prenoms'] || '';
-    const born=values.dateNaissance || '';
     if (company?.trim()) values[typeKey]='MORALE';
-    else if (plainName(last) && plainName(first) && /^\d{4}-\d{2}-\d{2}$/.test(born)) values[typeKey]='PHYSIQUE';
+    else if (plainName(last) && plainName(first)) values[typeKey]='PHYSIQUE';
+  }
+  if (['CTVO_SIV_PRO','ECRA'].includes(contract) && !values.ancienType && values.ancienNom?.trim()) {
+    const inferred = inferHolderPersonType(values.ancienNom, values.ancienSiret);
+    if (inferred) values.ancienType = inferred;
+  }
+  if (['ADR','MODIF'].includes(contract) && !values.titulaireType && values.titulaireNom?.trim()) {
+    const inferred = inferHolderPersonType(values.titulaireNom, values.titulaireSiret);
+    if (inferred) values.titulaireType = inferred;
   }
   if (!['CTVO_SIV_PRO','ECRA','WW','IMMAT_NEUF','ADR'].includes(contract)) return issues;
   for (const prefix of ['', 'coti', ...(contract==='ECRA'?['ecra']:[])]) {
     const key=(s:string)=>prefix?prefix+s[0].toUpperCase()+s.slice(1):s;
+    const district=frenchBirthDistrict(values[key('lieuNaissanceCommune')]||'');
+    if (district) {
+      const existingDept=values[key('lieuNaissanceDepartement')],existingCountry=values[key('lieuNaissancePays')];
+      const contradicted=(existingDept&&normal(existingDept)!==normal(district.codeDepartement))||values[key('neEtranger')]==='true'||(existingCountry&&explicitCountry(existingCountry)!=='France');
+      if (!contradicted) {
+        values[key('lieuNaissanceCommune')]=district.nom;
+        values[key('lieuNaissanceDepartement')]=district.codeDepartement;
+        values[key('neEtranger')]='false';
+        values[key('lieuNaissancePays')]='France';
+      }
+    }
     const department=/^(.*?)\s*\((0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])\)$/i.exec(values[key('lieuNaissanceCommune')]||'');
     if(department&&plainName(department[1])){
       const existing=values[key('lieuNaissanceDepartement')],country=values[key('lieuNaissancePays')];

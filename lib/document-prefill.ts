@@ -13,7 +13,7 @@ export function isSupportingDocumentSource(fieldKey?: string | null): boolean {
 }
 export function ocrFieldPriorities(fields:Record<string,string>,confidence:Record<string,number>,types:string[]){
   const priorities:Record<string,number>={};
-  for(const key of Object.keys(confidence))priorities[key]=confidence[key]>=99&&/BirthDate$|^birthDate$/.test(key)?3:confidence[key]>=85?2:confidence[key]>=65?1:0;
+  for(const key of Object.keys(confidence))priorities[key]=(confidence[key]>=99&&/BirthDate$|^birthDate$/.test(key))||(types.includes('registration')&&confidence[key]>=90&&['registration','vin','formulaNumber','holderIdentity','holderAddress'].includes(key))?3:confidence[key]>=85?2:confidence[key]>=65?1:0;
   // An ancillary receipt must not replace the vehicle shown on the certificate.
   if (!types.includes('registration') && (types.includes('provisional_registration') || types.includes('vehicle_record') || types.includes('sale'))) {
     for (const key of ['registration','vin','formulaNumber']) if (key in priorities) priorities[key] = 0;
@@ -90,7 +90,10 @@ export function rebuildOcrSuggestions(existing:Record<string,string>,state:OcrSt
  for(const file of ordered){
   const extraction=(file.extraction||{}) as {fields?:Record<string,string>;fieldConfidence?:Record<string,number>;conflicts?:string[];documents?:{type:string}[]};
   const sameBuyer=!differentBuyer(rebuilt.fields,extraction.fields||{});
-  const suggestions=sameBuyer?extraction.fields||{}:Object.fromEntries(Object.entries(extraction.fields||{}).filter(([key])=>!buyerKeys.includes(key)));
+  const rawFields=extraction.fields||{};
+  const confMap=extraction.fieldConfidence||{};
+  const filteredFields=Object.fromEntries(Object.entries(rawFields).filter(([key,val])=>{if(typeof val!=='string'||val.trim().length<2&&key!=='fiscalPower')return false;const c=confMap[key];if(typeof c==='number'&&c<50)return false;return true;}));
+  const suggestions=sameBuyer?filteredFields:Object.fromEntries(Object.entries(filteredFields).filter(([key])=>!buyerKeys.includes(key)));
   rebuilt=mergeOcrSuggestions(rebuilt.fields,rebuilt.state,suggestions,(extraction.conflicts||[]).filter(key=>sameBuyer||!buyerKeys.includes(key)),ocrFieldPriorities(extraction.fields||{},extraction.fieldConfidence||{},(extraction.documents||[]).map(d=>d.type)),{sourceFieldKey:file.fieldKey});
  }
  return rebuilt;

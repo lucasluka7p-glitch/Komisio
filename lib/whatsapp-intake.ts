@@ -11,8 +11,8 @@ type Options={pendingFieldKey?:string|null;explicitEdit?:boolean;allowPromptedVa
 export type IntakeResult={fields:Record<string,string>;ambiguousNames:boolean;recognised:boolean;replaceBuyer?:boolean};
 // Conservative hints, not an exhaustive identity database. Ambiguous splits stay unfilled.
 const givenNames=new Set(('adam adil adrien ahmed aicha alain alice aline ali amelia amine anas anissa anne anthony antoine arnaud arthur audrey aurelie axel ayoub aziz baptiste benjamin bilal bruno camille carla caroline cedric celia charles charlotte chloe christelle christophe clara clement coralie damien daniel david delphine didier dylan elodie emilie emma enzo eric etienne eva fabien farid fatima florence florent francois frederic gabriel gaetan gregory guillaume hakim hamza hassan helene hugo ibrahim ilias ilyes imad ines irene isabelle ismail issam jade jean jeanne jeremy jerome jessica joachim joel john jonathan joseph julie julien karim karine kevin laetitia laura laurent lea leo leon lina lisa loic lou louis louise luc lucas lucie ludovic maeva manon marc martin robert marie marina marine marion mathieu mathis matthieu maxime mehdi melanie melissa michael michel mohamed mohammed monique mourad nadia naima nabil nacer nathalie nicolas nina noah noemie nour olivier omar ophelie pascal patrice patrick paul pauline philippe pierre quentin rachid raphael rayan redouane remi richard romain sabine said salim salma samia samir samuel sandra sara sarah sebastien selim simon sofia sofiane sophie stephane stephanie sylvain sylvie taha tarik thibault thierry thomas timothee tom valentin valerie vanessa veronique virginie anais victor vincent walid william xavier yacine yanis yann yassine yohan younes youssef yves zacharie zineb zoe').split(' '));
-const road=/\b(?:rue|avenue|av\.?|boulevard|bd|chemin|route|impasse|allee|allée|place|square|quai|cours|residence|résidence|street|road|straat|laan|weg)\b/i;
-const numberedRoad=/\b\d{1,5}(?:\s*[-–]\s*\d{1,5})?\s*(?:bis\s+|ter\s+)?(?:rue|avenue|av\.?|boulevard|bd|chemin|route|impasse|allee|allée|place|square|quai|cours|residence|résidence|street|straat|laan|weg)\b/i;
+const road=/\b(?:rue|r\.|avenue|av\.?|boulevard|bd\.?|chemin|ch\.|route|rte|impasse|imp\.|allee|allée|all\.|place|pl\.|square|sq\.|quai|cours|residence|résidence|res\.|rés\.|lotissement|lot\.|villa|passage|cite|cité|hameau|lieu[- ]?dit|sentier|esplanade|promenade|mail|parvis|faubourg|voie|street|road|straat|laan|weg)\b/i;
+const numberedRoad=/\b\d{1,5}(?:\s*[-–]\s*\d{1,5})?(?:\s*(?:bis|ter|quater|[a-d]))?\s+(?:rue|r\.|avenue|av\.?|boulevard|bd\.?|chemin|ch\.|route|rte|impasse|imp\.|allee|allée|all\.|place|pl\.|square|sq\.|quai|cours|residence|résidence|res\.|rés\.|lotissement|lot\.|villa|passage|cite|cité|hameau|lieu[- ]?dit|sentier|esplanade|promenade|mail|parvis|faubourg|voie|street|road|straat|laan|weg)\b/i;
 const nameValue=(value:string)=>{const clean=value.trim().replace(/^[,;:|·\s]+|[,;:|·.\s]+$/g,'').replace(/\s+/g,' ');return clean.length<=140&&/^[\p{L}][\p{L}\s'’-]*$/u.test(clean)&&!road.test(clean)&&!/^nom\b|^prenom\b|^adresse\b|^(?:nouveau|ancien) (?:titulaire|proprietaire)\b|^(?:personne|cotitulaire)\b|^(?:bonjour|salut|merci|ok|oui|non|je|tu|on|voici|voila|attends)\b|ignore|instructions?|systeme|https?/i.test(comparableText(clean))?clean:null;};
 const cleanPlace=(value:string)=>{const clean=value.replace(/^[\s,;:|·.-]*(?:[àa]\s+)?/i,'').replace(/[\s,;:|·.]+$/g,'').trim();return clean.length<=200&&/^[\p{L}][\p{L}\d\s'’(),./-]*$/u.test(clean)&&!road.test(clean)&&!/^nom\b|^prenom\b|^adresse\b|^(?:nouveau|ancien) (?:titulaire|proprietaire)\b|^(?:personne|cotitulaire)\b|https?/i.test(comparableText(clean))?clean:null;};
 function cleanAddress(value:string){const clean=value.replace(/\s+/g,' ').trim().replace(/^(\d{1,5})(?=\p{L})/u,'$1 ').replace(/\b(\d{5})(?=\p{L})/u,'$1 ').replace(/[;|·.]+$/g,'').trim();return clean.length>=5&&clean.length<=1000&&!/[<>{}]|https?:|(?:ignore|execute|systeme)\b/i.test(clean)?clean:null;}
@@ -127,9 +127,13 @@ export function parseWhatsAppIntake(text:string,definitions:Field[],current:Reco
  if(holderStreet)put('holderAddress',cleanAddress(holderFree.slice(holderStreet.index)));
  const free=unlabelled.join('\n');
  // Only a recognisable street starts an unlabelled address; a city after birth is not delivery.
- const street=free.match(numberedRoad);
+ const unnumberedRoadPostal=/\b\d{5}\b/.test(free)?free.match(road):null;
+ const street=free.match(numberedRoad)||unnumberedRoadPostal;
  let identityText=street?free.slice(0,street.index):free;
- if(street&&identityScope!=='seller')put(identityScope==='holder'?'holderAddress':addressKey,cleanAddress(free.slice(street.index)),options.allowPromptedValue!==false&&/\b\d{5}\b/.test(free.slice(street.index)));
+ if(street&&identityScope!=='seller'){
+  const candidateAddr=free.slice(street.index);
+  put(identityScope==='holder'?'holderAddress':addressKey,cleanAddress(candidateAddr),/\b\d{5}\b/.test(candidateAddr));
+ }
  const possibleNames=identityText.slice(0,datesInText(identityText)[0]?.start??identityText.length).split('\n').filter(line=>!!nameValue(line)&&!registrationNumber(line)).join(' ');
  const identifiableNames=!!splitName(possibleNames)&&allowed.has(lastKey)&&allowed.has(firstKey);
  const personalPacket=!!possibleNames&&!!street&&datesInText(identityText).length===1;

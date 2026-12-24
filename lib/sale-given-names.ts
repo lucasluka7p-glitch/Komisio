@@ -8,9 +8,9 @@ const identifier = (s:string) => s.toUpperCase().replace(/[\s-]/g,'');
 // The Cerfa has no separator between surname and given names. Only extend
 // a verified prefix, keeping the spelling and accents already supplied.
 export function saleGivenNames(buyer:Values, files:FileSource[]) {
-  const {buyerLastName:last,buyerFirstName:first,buyerBirthDate:birth,registration,vin}=buyer;
+  const {buyerLastName:last,buyerFirstName:first,nomUsage:usage,buyerBirthDate:birth,registration,vin}=buyer;
   if(!last?.trim() || !first?.trim()) return;
-  const prefix=comparableText(last+' '+first);
+  const prefixes=[last+' '+first,...(usage?.trim()?[usage+' '+first,last+' '+usage+' '+first,usage+' '+last+' '+first]:[])].map(comparableText);
   const choices=new Map<string,string>();
   for(const file of files.filter(includedDocument)){
     const e=file.extraction as {providerFields?:Values;providerConflicts?:string[];saleIdentityEvidence?:Values[]}|null;
@@ -23,8 +23,9 @@ export function saleGivenNames(buyer:Values, files:FileSource[]) {
       if(registration && row.registration && identifier(registration)!==identifier(row.registration)) continue;
       if(vin && row.vin && identifier(vin)!==identifier(row.vin)) continue;
       if(!(birth && row.buyerBirthDate) && !(registration && row.registration && vin && row.vin)) continue;
-      if(!comparableText(full).startsWith(prefix+' ')) return;
-      const extra=full.trim().split(/\s+/).slice(prefix.split(' ').length);
+      const matchedPrefix=prefixes.find(p=>comparableText(full).startsWith(p+' '));
+      if(!matchedPrefix) return;
+      const extra=full.trim().split(/\s+/).slice(matchedPrefix.split(' ').length);
       if(!extra.every(word=>/^\p{L}+(?:['’-]\p{L}+)*$/u.test(word))) return;
       const result=[first.trim(),...extra].join(' ');
       if(result.length>70) return;
