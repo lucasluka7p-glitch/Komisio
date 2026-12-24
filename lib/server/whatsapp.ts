@@ -37,6 +37,7 @@ import {enrichWhatsAppGeography,normalizedGeographyReply} from './whatsapp-geogr
 import {preparePresidentSiv} from '../presidentsiv';
 import {birthReference,departmentFromInput} from './french-geography';
 import { providerReplyValue,providerCanonicalKey,providerAnswers,providerMessageDefinitions,providerCanonicalText,expandProviderShortReply,parseProviderMessage, nextProviderField, providerFieldPrompt,providerCompletionPrompt } from './whatsapp-provider';
+import { clearProviderRejectionState, enrichProviderRejectionReply, extractProviderFieldKey, parseQuickSummaryCorrection, recordProviderRejectionState, shouldResetProviderRejectionState, type EditableDraftField, type QuickCorrectionMatch } from '../whatsapp-draft-ux';
 export { whatsappConfigured, whatsappTransport } from './whatsapp-transport';
 
 export type WhatsAppMessage = { botId?: string; id: string; sender: string; groupId: string | null; timestamp: number; type: 'text' | 'image' | 'document' | 'video'; text?: string; mediaId?: string; fileName?: string; storageKey?: string; mimeType?: string; bytes?: number };
@@ -133,6 +134,28 @@ export async function enqueueWhatsAppMessage(message: WhatsAppMessage, media?: {
   } catch (error) { if (key) await removeFile(key); throw error; }
 }
 async function activeDraft(binding: WhatsAppBinding) { return db.whatsAppDraft.findFirst({ where: { bindingId: binding.id, status: { in: ['OPEN', 'SUBMITTING'] } }, orderBy: { createdAt: 'desc' } }); }
+async function recordAndEnrichProviderRejection(
+  draftId: string,
+  pendingFieldKey: string | null | undefined,
+  provider: Awaited<ReturnType<typeof getWhatsAppDraft>>['provider'],
+  baseMessage: string,
+) {
+  const fieldKey = extractProviderFieldKey(pendingFieldKey);
+  if (!fieldKey || !provider) return baseMessage;
+  const field = provider.fields.find((f) => f.key === fieldKey);
+  if (!field) return baseMessage;
+  const latest = await db.whatsAppDraft.findUnique({ where: { id: draftId }, select: { ocrState: true, status: true } });
+  if (!latest || latest.status !== 'OPEN') return baseMessage;
+  const { nextOcrState, count } = recordProviderRejectionState(latest.ocrState, pendingFieldKey);
+  await db.whatsAppDraft.updateMany({ where: { id: draftId, status: 'OPEN' }, data: { ocrState: nextOcrState as Prisma.InputJsonValue } });
+  return enrichProviderRejectionReply(baseMessage, field, count);
+}
+function draftEditableFields(view: Awaited<ReturnType<typeof getWhatsAppDraft>>): EditableDraftField[] {
+  const baseFields = z.array(fieldDefinition).parse(view.draft.service.fields);
+  return view.provider
+    ? view.provider.fields.map((f) => ({ key: providerCanonicalKey(f.key) || 'provider:' + f.key, label: f.label, type: f.type, supplierKey: f.key, required: f.required, options: f.options }))
+    : baseFields.map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required }));
+}
 async function nextPrompt(id: string, userId: string) {
   await enrichWhatsAppVehicle(id);
   await enrichWhatsAppGeography(id);
@@ -140,7 +163,15 @@ async function nextPrompt(id: string, userId: string) {
   const definitions = z.array(fieldDefinition).parse(view.draft.service.fields);
   const next = view.provider?null:definitions.find(field => field.required && !(view.draft.fields as Record<string,string>)[field.key]?.trim());
   const supplier=next?null:nextProviderField(view.provider);
-  await db.whatsAppDraft.updateMany({ where: { id, status: 'OPEN' }, data: { pendingFieldKey: next?.key || (supplier?'provider:'+supplier.key:null) } });
+  const nextPending = next?.key || (supplier?'provider:'+supplier.key:null);
+  const resetRejections = shouldResetProviderRejectionState(view.draft.ocrState, nextPending);
+  await db.whatsAppDraft.updateMany({
+    where: { id, status: 'OPEN' },
+    data: {
+      pendingFieldKey: nextPending,
+      ...(resetRejections ? { ocrState: clearProviderRejectionState(view.draft.ocrState) as Prisma.InputJsonValue } : {}),
+    },
+  });
   if(next)return `\n\n👉 Indiquez : ${whatsappFieldLabel(next.key,next.label)}${next.type==='date'?' (JJ/MM/AAAA)':''}.`;
   if(supplier)return '\n\n'+(view.provider?.manualReview?view.provider.manualReview+'\n':'')+providerCompletionPrompt(view.provider);
   if(view.missing.includes('Nom du client final'))return '\n\nIndiquez le client : /nom prénom et nom.';
@@ -169,12 +200,12 @@ async function applyIntakeMessage(draftId:string,userId:string,text:string,allow
     if(field&&(!text.includes(':')||/^\d{1,2}:\d{2}$/.test(text.trim()))){
       const clear=!field.required&&/^effacer$/i.test(text.trim());
       let value=clear?'':field.type==='date'?textDate(text):providerReplyValue(field,text);
-      if(!clear&&!value)throw new HttpError(400,providerFieldPrompt(field));
+      if(!clear&&!value)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,providerFieldPrompt(field)));
       if(value&&/lieunaissancedepartement$/i.test(key))value=await departmentFromInput(value)||value;
       const updated={...view.provider.resolvedOverrides,[key]:value!};
       const checked=preparePresidentSiv({...draft,fields:view.provider.sourceFields},updated);
       const invalid=checked.issues.find(issue=>issue.startsWith(field.label+' :'));
-      if(invalid)throw new HttpError(400,invalid);
+      if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,invalid));
       const alias=providerCanonicalKey(key);
       const fields:Record<string,string>=alias&&definitions.some(f=>f.key===alias)?{[alias]:value!}:{};
       await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields,providerValues:{[key]:value!}});
@@ -216,7 +247,7 @@ async function applyIntakeMessage(draftId:string,userId:string,text:string,allow
     if(geographic){
       const co=supplierPending?.startsWith('coti'),proposed=geographic[co?'cotiLieuNaissanceDepartement':'lieuNaissanceDepartement'],place=view.provider.fields.find(f=>f.key===(co?'cotiLieuNaissanceCommune':'lieuNaissanceCommune'))?.value;
       const known=proposed&&place?await birthReference(place):null;
-      if(known?.candidates.length&&!known.candidates.some(c=>c.codeDepartement===proposed))throw new HttpError(400,`❌ Cette commune correspond au ${[...new Set(known.candidates.map(c=>c.codeDepartement))].join(' ou ')}. Vérifiez la ville ou le département.`);
+      if(known?.candidates.length&&!known.candidates.some(c=>c.codeDepartement===proposed))throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,`❌ Cette commune correspond au ${[...new Set(known.candidates.map(c=>c.codeDepartement))].join(' ou ')}. Vérifiez la ville ou le département.`));
       await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields:{},providerValues:geographic});
       await enrichWhatsAppGeography(draft.id);
       return {fields:{},count:1,ambiguousNames:false,recognised:true};
@@ -234,7 +265,7 @@ async function applyIntakeMessage(draftId:string,userId:string,text:string,allow
     const checked=preparePresidentSiv({...draft,fields:{...source,...parsed.fields}},{...answers,...values});
     const affected=checked.fields.filter(f=>Object.hasOwn(values,f.key));
     const invalid=checked.issues.find(issue=>affected.some(f=>issue.startsWith(f.label+' :')));
-    if(invalid)throw new HttpError(400,'❌ '+invalid+'\nVérifiez cette information ; elle n’a pas été enregistrée.');
+    if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,'❌ '+invalid+'\nVérifiez cette information ; elle n’a pas été enregistrée.'));
     if(Object.keys(changes).length||Object.keys(values).length)await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields:changes,providerValues:values,...(parsed.replaceBuyer?{replaceBuyer:true}:{})});
     await enrichWhatsAppGeography(draft.id);
     const count=Object.keys(changes).length+Object.keys(values).filter(key=>!Object.hasOwn(changes,providerCanonicalKey(key)||'')).length;
@@ -302,7 +333,7 @@ async function attachMessageFile(binding: WhatsAppBinding, job: WhatsAppInbound,
       if (await tx.whatsAppFile.findUnique({ where: { sourceMessageId: job.id } })) return;
       // OCR never overwrites a value already entered/reviewed by the person.
       const existing = current.fields as Record<string, string>;
-      const merged = mergeOcrSuggestions(existing, current.ocrState as OcrState, differentBuyer(existing,safeFields)?Object.fromEntries(Object.entries(safeFields).filter(([k])=>!buyerKeys.includes(k))):safeFields, conflicts, extractionPriorities(extraction));
+      const merged = mergeOcrSuggestions(existing, current.ocrState as OcrState, differentBuyer(existing,safeFields)?Object.fromEntries(Object.entries(safeFields).filter(([k])=>!buyerKeys.includes(k))):safeFields, conflicts, extractionPriorities(extraction), { sourceFieldKey: fieldKey });
       await tx.whatsAppFile.create({ data: { draftId: draft.id, sourceMessageId: job.id, storageKey: key!, fileName: message.fileName || 'piece-' + job.id.slice(-8), mimeType: media.mimeType, bytes: media.bytes.length, sha256, fieldKey, detectedKeys, extraction, ocrStatus, warnings } });
       await tx.whatsAppDraft.update({ where: { id: draft.id }, data: { fields: merged.fields, ocrState: current.replacesOrderId?{...merged.state,correctionReady:true}:merged.state, version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull, pendingDocumentKey: null } });
     });
@@ -614,12 +645,81 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
       lines.push('',view.draft.files.some(f=>!f.fieldKey)?'/classer 2 identité pour identifier une pièce.':'/voir pour reprendre.');
       const text=lines.join('\n');await reply(text.length<=1500?text:'Consultez vos documents dans votre espace Komisio.');return;
     }
+    const applyQuickCorrection = async (
+      view: Awaited<ReturnType<typeof getWhatsAppDraft>>,
+      match: QuickCorrectionMatch,
+    ) => {
+      const field = match.field;
+      const supplierKey = field.supplierKey || null;
+      const fieldLabel = whatsappFieldLabel(field.key, field.label);
+      if (match.kind === 'select_field') {
+        const nextPending = supplierKey ? 'edit:provider:' + supplierKey : 'edit:' + field.key;
+        const resetRejections = shouldResetProviderRejectionState(view.draft.ocrState, nextPending);
+        await db.whatsAppDraft.update({
+          where: { id: draft.id },
+          data: {
+            pendingFieldKey: nextPending,
+            ...(resetRejections ? { ocrState: clearProviderRejectionState(view.draft.ocrState) as Prisma.InputJsonValue } : {}),
+          },
+        });
+        const supplier = supplierKey ? view.provider?.fields.find((f) => f.key === supplierKey) : null;
+        await reply(
+          supplier
+            ? providerFieldPrompt(supplier) + (supplier.required ? '' : ' Tapez effacer pour vider ce champ.')
+            : `Indiquez la nouvelle valeur : ${fieldLabel}${field.type === 'date' ? ' (JJ/MM/AAAA)' : ''}.`,
+        );
+        return;
+      }
+
+      const definitions = z.array(fieldDefinition).parse(view.draft.service.fields);
+      if (supplierKey && view.provider) {
+        const supplierField = view.provider.fields.find((f) => f.key === supplierKey);
+        if (!supplierField) throw new HttpError(400, 'Information introuvable. Utilisez /modifier pour choisir.');
+        const clear = !supplierField.required && /^effacer$/i.test(match.value.trim());
+        let value = clear ? '' : supplierField.type === 'date' ? textDate(match.value) : providerReplyValue(supplierField, match.value);
+        if (!clear && !value) {
+          throw new HttpError(
+            400,
+            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, providerFieldPrompt(supplierField)),
+          );
+        }
+        if (value && /lieunaissancedepartement$/i.test(supplierKey)) value = (await departmentFromInput(value)) || value;
+        const updated = { ...view.provider.resolvedOverrides, [supplierKey]: value! };
+        const checked = preparePresidentSiv({ ...view.draft, fields: view.provider.sourceFields }, updated);
+        const invalid = checked.issues.find((issue) => issue.startsWith(supplierField.label + ' :'));
+        if (invalid) {
+          throw new HttpError(
+            400,
+            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, '❌ ' + invalid),
+          );
+        }
+        const alias = providerCanonicalKey(supplierKey);
+        const fields: Record<string, string> = alias && definitions.some((f) => f.key === alias) ? { [alias]: value! } : {};
+        await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'update', expectedVersion: view.draft.version, fields, providerValues: { [supplierKey]: value! } });
+        await enrichWhatsAppGeography(draft.id);
+      } else {
+        const def = definitions.find((f) => f.key === field.key);
+        if (!def) throw new HttpError(400, 'Information introuvable. Utilisez /modifier pour choisir.');
+        await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'update', expectedVersion: view.draft.version, fields: { [def.key]: whatsappFieldValue(def, match.value) } });
+      }
+      await db.whatsAppDraft.updateMany({ where: { id: draft.id, status: 'OPEN' }, data: { pendingFieldKey: null } });
+      const completed = await getWhatsAppDraft(draft.id, binding.userId);
+      if (!completed.missing.length && !completed.processing && (!completed.ownership.required || completed.ownership.confirmed)) {
+        const summary = await whatsappDraftSummary(draft.id, binding.userId, false, completed);
+        await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'review', expectedVersion: completed.draft.version, expectedBillingMode: completed.pricing.directProcessing ? 'DIRECT' : 'PREPAID' });
+        await reply(`✅ ${fieldLabel} mis à jour.\n\n${summary}`);
+        return;
+      }
+      const prompt = await nextPrompt(draft.id, binding.userId);
+      await reply(`✅ ${fieldLabel} mis à jour.${prompt}`);
+    };
+
     if(command?.command==='modifier'){
       if(!draft.replacesOrderId&&await automaticWhatsAppEnabled())await db.whatsAppDraft.update({where:{id:draft.id},data:{ocrState:{...((draft.ocrState||{}) as Prisma.JsonObject),userEditing:true},version:{increment:1},autoCheckVersion:-1,reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
-      const view=await getWhatsAppDraft(draft.id,binding.userId),baseFields=z.array(fieldDefinition).parse(view.draft.service.fields);
-      const fields:{key:string;label:string;type:string;supplierKey?:string}[]=view.provider?view.provider.fields.map(f=>({key:providerCanonicalKey(f.key)||'provider:'+f.key,label:f.label,type:f.type,supplierKey:f.key})):baseFields;
+      const view=await getWhatsAppDraft(draft.id,binding.userId);
+      const fields=draftEditableFields(view);
       if(!command.argument){
-        const text=['*Quelle information corriger ?*','',...fields.map((field,index)=>`${index+1}. ${whatsappFieldLabel(field.key,field.label)}`),'','Exemple : /modifier 1'].join('\n');
+        const text=['*Quelle information corriger ?*','',...fields.map((field,index)=>`${index+1}. ${whatsappFieldLabel(field.key,field.label)}`),'','Exemple : /modifier 1 ou modifier plaque AB-123-CD'].join('\n');
         let part='',index=0;
         for(const line of text.split('\n')){
           if(part.length+line.length>1450){await reply(part,'fields-'+index++);part='';}
@@ -627,12 +727,11 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
         }
         if(part)await reply(part,'fields-'+index);return;
       }
+      const quick=parseQuickSummaryCorrection('modifier '+command.argument,fields);
+      if(quick){await applyQuickCorrection(view,quick);return;}
       const field=whatsappDefinition(command.argument,fields);
       if(!field)throw new HttpError(400,'Information introuvable. Utilisez /modifier pour choisir.');
-      const supplierKey='supplierKey'in field?field.supplierKey as string:null;
-      await db.whatsAppDraft.update({where:{id:draft.id},data:{pendingFieldKey:supplierKey?'edit:provider:'+supplierKey:'edit:'+field.key}});
-      const supplier=supplierKey?view.provider?.fields.find(f=>f.key===supplierKey):null;
-      await reply(supplier?providerFieldPrompt(supplier)+(supplier.required?'':' Tapez effacer pour vider ce champ.'):`Indiquez la nouvelle valeur : ${whatsappFieldLabel(field.key,field.label)}${field.type==='date'?' (JJ/MM/AAAA)':''}.`);return;
+      await applyQuickCorrection(view,{kind:'select_field',field});return;
     }
     if(command?.command==='confirm_roles'){
       if(command.argument!==draft.number+'-'+draft.version){
@@ -657,6 +756,13 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
       await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'update', expectedVersion: draft.version, fields: { [definition.key]: whatsappFieldValue(definition,match[2]) } });
     } else if (command?.command === 'nom') await editWhatsAppDraft(draft.id, binding.userId, false, { action: 'update', expectedVersion: draft.version, fields: {}, customerName: command.argument });
     else if (!command && message.text?.trim()) {
+      const currentView = await getWhatsAppDraft(draft.id, binding.userId);
+      const atSummary = !draft.pendingFieldKey && !currentView.missing.length && !currentView.processing;
+      const quick = parseQuickSummaryCorrection(message.text, draftEditableFields(currentView), { allowBareFieldJump: atSummary });
+      if (quick) {
+        await applyQuickCorrection(currentView, quick);
+        return;
+      }
       const intake=await applyIntakeMessage(draft.id,binding.userId,message.text);
       if('ignored' in intake&&intake.ignored)return;
       if('ambiguousRole'in intake){await reply('Ce nom est celui de l’ancien ou du nouveau titulaire ? Écrivez « Ancien titulaire : … » ou « Nouveau titulaire : … ».');return;}
@@ -664,7 +770,16 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
       if('registration'in intake.fields||'vin'in intake.fields)await linkMatchingHeldPieces(binding,draft.id);
       if(opened){await reply(`📁 Carte grise détectée · dossier #${draft.number}. Ajoutez les pièces et vérifiez la fiche avant l’envoi.`+depositLink(draft));return;}
 
-      if(!intakeCount&&!intakeAmbiguous&&!intake.recognised){await reply('Je n’ai pas pu identifier cette information.\nEnvoyez la valeur demandée ou voir pour reprendre le dossier.');return;}
+      if(!intakeCount&&!intakeAmbiguous&&!intake.recognised){
+        const fallback = await recordAndEnrichProviderRejection(
+          draft.id,
+          draft.pendingFieldKey,
+          currentView.provider,
+          'Je n’ai pas pu identifier cette information.\nEnvoyez la valeur demandée ou voir pour reprendre le dossier.',
+        );
+        await reply(fallback);
+        return;
+      }
 
     }
     if (command && ['voir','reprendre','details'].includes(command.command)) {

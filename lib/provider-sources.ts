@@ -1,20 +1,33 @@
-import {includedDocument} from './document-matching';
+import {includedDocument,supportingDocument} from './document-matching';
 import {registrationNumber} from './vehicle-identifiers';
 import {differentBuyer,buyerKeys} from './buyer-evidence';
 import {providerOcrFieldKeys} from './document-extraction';
-export function mergeProviderSources(fields:unknown,files:{fieldKey?:string|null;extraction:unknown}[]){
- const values={...(fields as Record<string,string>)},candidates=new Map<string,Set<string>>(),conflicts=new Set<string>();
- for(const file of files.filter(includedDocument)){
+function applyProviderFiles(values:Record<string,string>,files:{fieldKey?:string|null;extraction:unknown}[],protectExisting:boolean){
+ const candidates=new Map<string,Set<string>>(),conflicts=new Set<string>();
+ for(const file of files){
   const e=(file.extraction||{}) as {providerFields?:unknown;providerConflicts?:unknown};
   const ignored=e.providerFields&&typeof e.providerFields==='object'&&differentBuyer(values,e.providerFields as Record<string,string>);
-  if(Array.isArray(e.providerConflicts))for(const k of e.providerConflicts)if(typeof k==='string'&&!(ignored&&buyerKeys.includes(k)))conflicts.add(k);
+  if(Array.isArray(e.providerConflicts))for(const k of e.providerConflicts)if(typeof k==='string'&&!(ignored&&buyerKeys.includes(k))&&!(protectExisting&&values[k]?.trim()))conflicts.add(k);
   if(e.providerFields&&typeof e.providerFields==='object'&&!Array.isArray(e.providerFields))for(const [k,v]of Object.entries(e.providerFields)){
    if(k==='saleBuyerFullName'||k.startsWith('purchase')||ignored&&buyerKeys.includes(k))continue;
    if(!(providerOcrFieldKeys as readonly string[]).includes(k)||typeof v!=='string'||!v.trim())continue;
+   if(protectExisting&&values[k]?.trim())continue;
    const set=candidates.get(k)||new Set<string>();set.add(v.trim());candidates.set(k,set);
   }
  }
  for(const[k,set]of candidates)if(!values[k]?.trim()&&!conflicts.has(k)&&set.size===1)values[k]=[...set][0];
+}
+export function mergeProviderSources(fields:unknown,files:{fieldKey?:string|null;extraction:unknown}[],options?:{allowSupportingOverride?:boolean}){
+ const values={...(fields as Record<string,string>)};
+ const included=files.filter(includedDocument);
+ if(options?.allowSupportingOverride){
+  applyProviderFiles(values,included,false);
+  return values;
+ }
+ const primary=included.filter(file=>file.fieldKey!==supportingDocument.key);
+ const supporting=included.filter(file=>file.fieldKey===supportingDocument.key);
+ applyProviderFiles(values,primary,false);
+ applyProviderFiles(values,supporting,true);
  return values;
 }
 export function providerVehicleIssues(files:{fieldKey?:string|null;extraction:unknown}[],selected?:string){
