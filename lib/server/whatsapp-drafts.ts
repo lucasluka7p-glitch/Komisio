@@ -13,6 +13,7 @@ import {presidentSivOverrideKeys} from '../presidentsiv';
 import { Prisma, type WhatsAppDraft } from '@prisma/client';
 import { z } from 'zod';
 import { db, serializable } from './db';
+import { classifyAndPersistOrderInTx } from './order-error-cause';
 import { HttpError } from './http';
 import { createOrder, orderInput, orderBaseInput } from './orders';
 import { fieldDefinition, documentDefinition } from './validation';
@@ -223,7 +224,10 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
     const input=view.provider?{...orderBaseInput.parse(raw),customerName:providerCustomerName(view.provider,view.draft.number)}:orderInput.parse(raw);
     const order = await createOrder(view.draft.userId, input, { whatsappBindingId: view.draft.bindingId, draftId:view.draft.id,automatic,
       adminCorrectionActorId:admin && current.replacesOrderId && !viaDossierLink && !automatic ? actorId : undefined });
-    await db.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: order.id } });
+    await serializable(async (tx) => {
+      await tx.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: order.id } });
+      await classifyAndPersistOrderInTx(tx, order.id);
+    });
     return { ...(await getWhatsAppDraft(id, admin ? undefined : actorId)), orderId: order.id };
   } catch (error) {
     await db.whatsAppDraft.updateMany({ where: { id, status: 'SUBMITTING' }, data: { status: 'OPEN', reviewedVersion: null, reviewSnapshot: Prisma.DbNull } }); throw error;

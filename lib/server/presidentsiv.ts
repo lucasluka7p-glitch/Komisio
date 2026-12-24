@@ -12,6 +12,8 @@ import {prepareWhatsAppProvider,mergeProviderSources} from './whatsapp-provider'
 import { randomUUID } from 'node:crypto';
 import type { Prisma,PresidentSivConnection,PresidentSivSubmission } from '@prisma/client';
 import { db,serializable } from './db';
+import {isErrorCauseClassifierEnabled} from '../order-error-cause';
+import {buildFirstFailurePatch,classifyAndPersistOrderInTx} from './order-error-cause';
 import { HttpError } from './http';
 import { preparePresidentSiv,presidentSivOverrideKeys } from '../presidentsiv';
 import { PresidentSivClient,decryptPresidentSiv,encryptPresidentSiv,presidentSivFormToken } from './presidentsiv-client';
@@ -292,7 +294,11 @@ export async function processPresidentSivOutbox(){
   const billing=assessLiveProviderBilling(accounting.body,claim.connection.accountingCustomerId);
   await db.presidentSivConnection.updateMany({where:{id:connectionId,sendingAt:now},data:{billingEnabled:billing.enabled,billingCustomers:billing.customers,billingCheckedAt:new Date(),...(billing.selected?{accountingCustomerId:billing.selected.id,accountingCustomerName:billing.selected.name}:{})}});
   if(!billing.ready||(billing.enabled&&!billing.selected)){
-   await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version},data:{status:'WAITING_BILLING',responseCode:billing.enabled?'ACCOUNTING_CUSTOMER_REQUIRED':null,error:billing.message||'Choisissez une fois le client de facturation dans les réglages fournisseur Komisio.',version:{increment:1}}});
+   const billingCode=billing.enabled?'ACCOUNTING_CUSTOMER_REQUIRED':null;
+   await serializable(async tx=>{
+    const changed=await tx.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version},data:{status:'WAITING_BILLING',responseCode:billingCode,error:billing.message||'Choisissez une fois le client de facturation dans les réglages fournisseur Komisio.',version:{increment:1},...(isErrorCauseClassifierEnabled()?buildFirstFailurePatch(row,{code:billingCode}):{})}});
+    if(changed.count)await classifyAndPersistOrderInTx(tx,row.orderId);
+   });
    await recordSignal({kind:'provider_billing_required',ref:'order:'+row.orderId});
    await publishUnconfirmedTransmission();return {configured:true,submitted:0,needsReview:true};
   }
@@ -312,24 +318,26 @@ export async function processPresidentSivOutbox(){
     const resumed=order.status==='ACTION_REQUIRED'&&(lastEvent?.note===billingTransmissionNote||lastEvent?.note===accountingCustomerRequiredNote);
     if(resumed)await tx.order.update({where:{id:order.id},data:{status:'PROCESSING'}});
     await tx.orderEvent.create({data:{orderId:order.id,status:resumed?'PROCESSING':order.status,actorId:order.userId,note:`Dépôt fournisseur confirmé : ${reference}`}});
+    await classifyAndPersistOrderInTx(tx,order.id);
    });return {configured:true,submitted:1};
   }
   const problem=unconfirmedProviderResponse(response.status,response.body);
   const accountingRejected=rejectedBeforeCreation(response.status,problem.code);
   const rejectionError=accountingRejected?accountingCustomerRequiredAlert(row.order.number,claim.connection.accountingCustomerId):problem.message;
   await serializable(async tx=>{
-   const changed=await tx.presidentSivSubmission.updateMany({where:{id:row.id,status:'SUBMITTING',lockedAt:now},data:{status:accountingRejected?'REJECTED':'UNKNOWN',responseHttpStatus:response.status,responseCode:problem.code,lockedAt:null,error:rejectionError,version:{increment:1}}});
+   const changed=await tx.presidentSivSubmission.updateMany({where:{id:row.id,status:'SUBMITTING',lockedAt:now},data:{status:accountingRejected?'REJECTED':'UNKNOWN',responseHttpStatus:response.status,responseCode:problem.code,lockedAt:null,error:rejectionError,version:{increment:1},...(isErrorCauseClassifierEnabled()?buildFirstFailurePatch(row,{httpStatus:response.status,code:problem.code}):{})}});
    if(changed.count){
     await tx.auditLog.create({data:{actorId:row.order.userId,action:accountingRejected?'PRESIDENTSIV_ACCOUNTING_CUSTOMER_REQUIRED':'PRESIDENTSIV_SUBMISSION_UNCONFIRMED',targetId:row.id,details:{httpStatus:response.status,code:problem.code,orderNumber:row.order.number,configuredCustomerId:claim.connection.accountingCustomerId}}});
     if(accountingRejected){
      await tx.presidentSivConnection.updateMany({where:{id:connectionId,configVersion:claim.connection.configVersion},data:{billingEnabled:true,accountingCustomerId:null,accountingCustomerName:null}});
     }
+    await classifyAndPersistOrderInTx(tx,row.orderId);
    }
   });
   await recordSignal({kind:accountingRejected?'provider_billing_required':'provider_submit_unknown',ref:'order:'+row.orderId,status:response.status});
   await publishUnconfirmedTransmission();return {configured:true,submitted:0};
  }catch{
-  if(started&&claim.row)await db.presidentSivSubmission.updateMany({where:{id:claim.row.id,status:'SUBMITTING',lockedAt:now},data:{status:'UNKNOWN',lockedAt:null,error:'Résultat du dépôt incertain. Vérifiez le site fournisseur ; aucune relance automatique.',version:{increment:1}}});
+  if(started&&claim.row){const failedRow=claim.row;await serializable(async tx=>{const changed=await tx.presidentSivSubmission.updateMany({where:{id:failedRow.id,status:'SUBMITTING',lockedAt:now},data:{status:'UNKNOWN',lockedAt:null,error:'Résultat du dépôt incertain. Vérifiez le site fournisseur ; aucune relance automatique.',version:{increment:1}}});if(changed.count)await classifyAndPersistOrderInTx(tx,failedRow.orderId);});}
   else connectionState={status:'DISCONNECTED',lastError:'Le fournisseur est momentanément inaccessible. Reconnectez-le avant de reprendre les envois.'};
   if(started&&claim.row){await recordSignal({kind:'provider_submit_unknown',ref:'order:'+claim.row.orderId});await publishUnconfirmedTransmission();}
   return {configured:true,submitted:0};

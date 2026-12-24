@@ -1,5 +1,6 @@
 import type {Prisma} from '@prisma/client';
 import {db,serializable} from './db';
+import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {HttpError} from './http';
 import {queueCustomerNotification} from './customer-notifications';
 import {PresidentSivClient,decryptPresidentSiv,encryptPresidentSiv} from './presidentsiv-client';
@@ -12,6 +13,7 @@ async function finishLocalCancellation(tx:Prisma.TransactionClient,orderId:strin
  if(order.status!=='CANCELLED'){
   await tx.order.update({where:{id:orderId},data:{status:'CANCELLED',events:{create:{actorId:order.userId,status:'CANCELLED',note:'Annulation confirmée avant traitement, localement ou par le fournisseur.'}}}});
   await tx.presidentSivSubmission.updateMany({where:{orderId},data:{status:'CANCELLED',version:{increment:1}}});
+  await classifyAndPersistOrderInTx(tx,orderId);
   await tx.whatsAppDraft.updateMany({where:{replacesOrderId:orderId,status:'OPEN'},data:{autoCheckVersion:-1,version:{increment:1}}});
   await queueCustomerNotification(tx,order.user,`✅ Dossier #${order.number} annulé.\n${order.billingMode==='DIRECT'?'Aucun paiement demandé.':'Consultez votre portefeuille pour le règlement.'}`,undefined,undefined,undefined,order.id);
  }

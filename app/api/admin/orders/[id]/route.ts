@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/server/auth";
 import { serializable } from "@/lib/server/db";
 import { body, handle, HttpError, json } from "@/lib/server/http";
 import { orderInclude } from "@/lib/server/orders";
+import { classifyAndPersistOrderInTx } from "@/lib/server/order-error-cause";
 import { captureOrderWallet, releaseOrderWallet } from "@/lib/server/order-wallet";
 import { publishOrderDeliverables } from "@/lib/server/order-delivery";
 import { queueProcessingCancellation } from '@/lib/server/processing-destination';
@@ -114,6 +115,9 @@ export const PATCH = handle(
             details: { previousStatus: order.status, ...input },
           },
         });
+        if (input.status === "ACTION_REQUIRED" || input.status === "CANCELLED" || input.status === "COMPLETED") {
+          await classifyAndPersistOrderInTx(tx, id);
+        }
         if(input.status==='COMPLETED'){
           const count=await publishOrderDeliverables(tx,id,deliverableIds,admin.id);
           if(closing&&!count)await queueCustomerNotification(tx,order.user,`🔔 Dossier #${order.number} terminé.${input.note?'\n'+input.note:''}`,undefined,undefined,undefined,order.id);

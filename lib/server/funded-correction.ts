@@ -3,6 +3,7 @@ import type {Prisma} from '@prisma/client';
 import {z} from 'zod';
 import {correctionSource} from './correction-policy';
 import {HttpError} from './http';
+import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {fieldDefinition} from './validation';
 import {prepareWhatsAppProvider,providerCanonicalKey,providerCustomerName} from './whatsapp-provider';
 
@@ -73,5 +74,6 @@ export async function retryFundedOrder(tx:Prisma.TransactionClient,id:string,ver
   await tx.order.update({where:{id:order.id},data:{fields,customerName,status:'PROCESSING',
     events:{create:{actorId:draft.userId,status:'PROCESSING',note:provider.manualReview||'Dossier corrigé et remis en file. Règlement initial conservé.'}}}});
   await tx.whatsAppDraft.update({where:{id},data:{status:'SUBMITTED',orderId:order.id,replacesOrderId:null}});
+  await classifyAndPersistOrderInTx(tx,order.id);
   return order.id;
 }
