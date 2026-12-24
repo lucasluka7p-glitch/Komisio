@@ -19,6 +19,8 @@ export const signalLabels={
  ocr_manual:'Lecture : vérification manuelle',
  ocr_partial:'Lecture : résultat incomplet',
  provider_submit_unknown:'Fournisseur : envoi non confirmé',
+ provider_billing_required:'Fournisseur : client de facturation requis (ACCOUNTING_CUSTOMER_REQUIRED)',
+ provider_resubmission_blocked:'Fournisseur : resoumission identique bloquée',
  provider_review:'Fournisseur : vérification avant envoi',
  provider_lookup_failed:'Fournisseur : suivi indisponible',
  provider_holder:'Fournisseur : titulaire ou acquéreur à vérifier',
