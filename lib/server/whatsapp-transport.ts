@@ -1,5 +1,5 @@
 import {feedbackState,isProviderFailure} from '../provider-feedback';
-import {WhatsAppNotAttempted} from '../whatsapp-delivery';
+import {isTransientWhatsAppStatus,WhatsAppNotAttempted} from '../whatsapp-delivery';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { HttpError } from './http';
 import { integrationEndpoint } from './integrations';
@@ -75,7 +75,7 @@ export async function sendWhatsAppWebMessage(input:{botId?:string;id:string;to:s
  if(url.username||url.password||!(url.protocol==='https:'||url.protocol==='http:'&&local))throw new WhatsAppNotAttempted(503,false);
  const response=await fetch(new URL('/send',url),{method:'POST',headers:{authorization:`Bearer ${process.env.WHATSAPP_BRIDGE_SECRET||''}`,'content-type':'application/json'},body:JSON.stringify({botId:input.botId||'primary',idempotencyKey:input.id,to:input.to,groupId:input.groupId,text:input.text,...(input.sender?{sender:input.sender}:{}),...(input.media?{media:input.media}:{})}),redirect:'error',signal:AbortSignal.timeout(35000)});
  if(!response.ok){
-  try{const result=JSON.parse((await boundedResponse(response,2048)).toString('utf8'));if(result.attempted===false)throw new WhatsAppNotAttempted(response.status,response.status===429||response.status>=500);}
+  try{const result=JSON.parse((await boundedResponse(response,2048)).toString('utf8'));if(result.attempted===false){const reason=typeof result.error==='string'?result.error:undefined;throw new WhatsAppNotAttempted(response.status,isTransientWhatsAppStatus(response.status,reason),reason);}}
   catch(error){if(error instanceof WhatsAppNotAttempted)throw error;}
   throw new HttpError(502,'Envoi WhatsApp à vérifier sur le connecteur.');
  }
