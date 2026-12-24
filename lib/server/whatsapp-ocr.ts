@@ -97,7 +97,7 @@ export async function reprocessWhatsAppFile(bindingId: string, fileId: string, r
     }
     const latestFile=await tx.whatsAppFile.findUniqueOrThrow({where:{id:file.id},select:{fieldKey:true}});
     if(!includedDocument(latestFile))return;
-    const merged = mergeOcrSuggestions(current.fields as Record<string, string>, current.ocrState as OcrState, differentBuyer(current.fields as Record<string,string>,analysis.fields)?Object.fromEntries(Object.entries(analysis.fields).filter(([k])=>!buyerKeys.includes(k))):analysis.fields, analysis.conflicts, extractionPriorities(analysis.extraction));
+    const merged = mergeOcrSuggestions(current.fields as Record<string, string>, current.ocrState as OcrState, differentBuyer(current.fields as Record<string,string>,analysis.fields)?Object.fromEntries(Object.entries(analysis.fields).filter(([k])=>!buyerKeys.includes(k))):analysis.fields, analysis.conflicts, extractionPriorities(analysis.extraction), { sourceFieldKey: analysis.fieldKey });
     await tx.whatsAppFile.update({ where: { id: file.id }, data: { fieldKey: analysis.fieldKey, detectedKeys: analysis.detectedKeys, extraction: analysis.extraction, ocrStatus: analysis.ocrStatus, warnings: analysis.warnings } });
     await tx.whatsAppDraft.update({ where: { id: file.draftId }, data: { fields: merged.fields, ocrState: merged.state,
       ...(repair?{autoCheckVersion:current.version+1,pendingFieldKey:null}:{}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });

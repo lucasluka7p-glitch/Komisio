@@ -23,6 +23,7 @@ import { usesStructuredCustomer, euro } from '../catalog';
 import { documentMatches, documentMimeAccepted, supportingDocument,excludedDocument,includedDocument } from '../document-matching';
 import {rebuildOcrSuggestions,type OcrState} from '../document-prefill';
 import { whatsappFieldLabel, whatsappServiceName, whatsappText } from '../whatsapp';
+import { clearProviderRejectionState } from '../whatsapp-draft-ux';
 
 export const whatsappDraftInclude = { service: true, files: { orderBy: { createdAt: 'asc' as const } }, user: { select: { firstName: true, login: true } } } satisfies Prisma.WhatsAppDraftInclude;
 export const draftAction = z.discriminatedUnion('action', [
@@ -96,7 +97,7 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       throw new HttpError(409,'Les deux titulaires semblent identiques. Vérifiez les noms avant de confirmer.');
     if(action.action==='provider'){
       const allowed=presidentSivOverrideKeys(draft.serviceId);if(Object.keys(action.values).some(k=>!allowed.includes(k)))throw new HttpError(400,'Champ fournisseur inconnu.');
-      const state=(draft.ocrState||{}) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},...(draft.replacesOrderId&&Object.keys(action.values).some(k=>action.values[k]!==previousAnswers[k])?{correctionReady:true}:{}),...(action.values.prenoms!==undefined?{givenNamesEdited:true}:{}),userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
+      const state=clearProviderRejectionState(draft.ocrState) as Prisma.JsonObject;await tx.whatsAppDraft.update({where:{id},data:{ocrState:{...state,providerAnswers:{...providerAnswers(state),...action.values},...(draft.replacesOrderId&&Object.keys(action.values).some(k=>action.values[k]!==previousAnswers[k])?{correctionReady:true}:{}),...(action.values.prenoms!==undefined?{givenNamesEdited:true}:{}),userEditing:false},version:{increment:1},reviewedVersion:null,reviewSnapshot:Prisma.DbNull}});
     }else if(action.action==='confirm_roles'){
       if(view.processing)throw new HttpError(409,'Attendez la fin de la lecture des pièces pour confirmer les rôles.');
       if(!view.ownership.required||!view.ownership.former||!view.ownership.next)throw new HttpError(400,'Renseignez l’ancien et le nouveau titulaire avant de confirmer l’ordre.');
@@ -151,7 +152,7 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
       const automatic = { ...state.automatic }; for (const key of Object.keys(action.fields)) delete automatic[key];
       const conflicts = (state.conflicts || []).filter(key => !(key in action.fields));
       const priorities = { ...state.priorities }; for (const key of Object.keys(action.fields)) delete priorities[key];
-      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...state, automatic, priorities, conflicts,...(correctedDraft?{correctionReady:true}:{}),...(action.pause?{webDepositReviewRequired:true}:{}),...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
+      await tx.whatsAppDraft.update({ where: { id }, data: { fields: { ...(action.replaceBuyer?clearBuyerFields(baseFields):baseFields), ...action.fields }, ocrState: { ...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?clearProviderRejectionState(state):state), automatic, priorities, conflicts,...(correctedDraft?{correctionReady:true}:{}),...(action.pause?{webDepositReviewRequired:true}:{}),...(Object.keys(action.fields).length||Object.keys(action.providerValues||{}).length?{userEditing:false}:{}),...(action.providerValues?{providerAnswers:{...providerAnswers(state),...action.providerValues}}:{}) } as Prisma.InputJsonValue, ...(action.customerName !== undefined ? { customerName: action.customerName } : {}), version: { increment: 1 }, reviewedVersion: null, reviewSnapshot: Prisma.DbNull } });
     }
     await tx.auditLog.create({ data: { actorId, action: `WHATSAPP_DRAFT_${action.action.toUpperCase()}`, targetId: id, details: { version: draft.version, ...(viaDossierLink?{access:"DOSSIER_LINK"}:{}) } } });
   });
@@ -272,7 +273,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
     }
     }
     if(details&&view.missing.length)lines.push('',`À compléter : ${view.missing.slice(0,3).join(' · ')}${view.missing.length>3?'…':''}`);
-    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', !view.provider?.manualReview&&!draft.replacesOrderId&&await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.fundedOrderNumber||view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, 'Corriger : modifier · Tout voir : détails');
+    if(!view.missing.length&&(!view.ownership.required||view.ownership.confirmed))lines.push('', !view.provider?.manualReview&&!draft.replacesOrderId&&await automaticWhatsAppEnabled()?'✅ Dossier complet · transmission automatique.':view.pricing.fundedOrderNumber||view.pricing.directProcessing||view.pricing.requiresQuote?'✅ Vérifiez puis répondez valider.':`${euro(view.pricing.priceCents)} seront réservés sur le solde. Confirmez avec valider.`, '✏️ Corriger : « modifier plaque AB-123-CD » (ou « modifier » pour la liste) · Tout voir : détails');
   }
   if(view.pricing.fundedOrderNumber)lines.push('Renvoi du dossier #'+view.pricing.fundedOrderNumber+' sans nouveau débit.');
   else if(draft.replacesOrderId)lines.push('Correction · Le renvoi remplace le dossier précédent après son refus ou son retrait confirmé.');

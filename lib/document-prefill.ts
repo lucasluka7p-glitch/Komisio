@@ -1,12 +1,16 @@
 import type { DocumentRole } from './document-extraction';
-import {includedDocument} from './document-matching';
+import {includedDocument,supportingDocument} from './document-matching';
 import {differentBuyer,buyerKeys} from './buyer-evidence';
 export const OCR_VERSION = 24;
 export function identityRoleForDocuments(keys: string[]): DocumentRole {
   const roles = keys.filter(key => ['buyer_identity', 'holder_identity', 'requester_identity'].includes(key));
   return roles.length === 1 ? roles[0] as DocumentRole : 'unknown';
 }
-export type OcrState = { providerAnswers?: Record<string,string>; automatic?: Record<string, string>; conflicts?: string[]; priorities?: Record<string, number> };
+export type OcrState = { providerAnswers?: Record<string,string>; automatic?: Record<string, string>; conflicts?: string[]; priorities?: Record<string, number>; providerRejections?: { fieldKey: string; count: number } };
+export type OcrMergeOptions = { sourceFieldKey?: string | null; allowSupportingOverride?: boolean };
+export function isSupportingDocumentSource(fieldKey?: string | null): boolean {
+  return fieldKey === supportingDocument.key;
+}
 export function ocrFieldPriorities(fields:Record<string,string>,confidence:Record<string,number>,types:string[]){
   const priorities:Record<string,number>={};
   for(const key of Object.keys(confidence))priorities[key]=confidence[key]>=99&&/BirthDate$|^birthDate$/.test(key)?3:confidence[key]>=85?2:confidence[key]>=65?1:0;
@@ -24,15 +28,16 @@ export function ocrFieldPriorities(fields:Record<string,string>,confidence:Recor
 const comparable = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toUpperCase().replace(/\s+/g, ' ').trim();
 const vehicleKeys = ['registration', 'vin', 'formulaNumber'];
 const identifier = (v: string) => comparable(v).replace(/[\s‐‑‒–—−-]/g, '');
-export function mergeOcrSuggestions(existing: Record<string, string>, state: OcrState, suggested: Record<string, string>, disputed: string[] = [], incomingPriorities: Record<string, number> = {}) {
+export function mergeOcrSuggestions(existing: Record<string, string>, state: OcrState, suggested: Record<string, string>, disputed: string[] = [], incomingPriorities: Record<string, number> = {}, options?: OcrMergeOptions) {
   const fields = { ...existing }, automatic = { ...state.automatic }, priorities = { ...state.priorities }, conflicts = new Set(state.conflicts || []);
+  const protectExistingFromSupporting = isSupportingDocumentSource(options?.sourceFieldKey) && !options?.allowSupportingOverride;
   // Compare the vehicle before merging individual fields. A receipt for B
   // must never supply the missing VIN for A, regardless of attachment order.
   const mismatches = vehicleKeys.filter(key => fields[key]?.trim() && suggested[key]?.trim() &&
     identifier(fields[key]) !== identifier(suggested[key]));
-  const keepCurrent = mismatches.some(key => fields[key] !== automatic[key] ||
+  const keepCurrent = (protectExistingFromSupporting && mismatches.length > 0) || mismatches.some(key => fields[key] !== automatic[key] ||
     (priorities[key] || 0) > (incomingPriorities[key] || 0));
-  const tied = mismatches.some(key => (priorities[key] || 0) === (incomingPriorities[key] || 0));
+  const tied = !protectExistingFromSupporting && mismatches.some(key => (priorities[key] || 0) === (incomingPriorities[key] || 0));
   if (mismatches.length && !keepCurrent) {
     for (const key of vehicleKeys) {
       if (!fields[key] || fields[key] !== automatic[key]) continue;
@@ -44,15 +49,22 @@ export function mergeOcrSuggestions(existing: Record<string, string>, state: Ocr
     }
   }
   for (const key of disputed) {
+    if (protectExistingFromSupporting && fields[key]?.trim()) continue;
     if (keepCurrent && vehicleKeys.includes(key)) continue;
     if((incomingPriorities[key]||0)<(priorities[key]||0))continue;
     if (!fields[key] || automatic[key] === fields[key]) { delete fields[key]; delete automatic[key]; conflicts.add(key); }
   }
   for (const [key, value] of Object.entries(suggested)) {
     if (vehicleKeys.includes(key) && (keepCurrent || (tied && !fields[key]))) continue;
-    const priority = incomingPriorities[key] || 0, previousPriority = priorities[key] || 0;
+    const rawPriority = incomingPriorities[key] || 0;
+    const priority = protectExistingFromSupporting ? 0 : rawPriority;
+    const previousPriority = priorities[key] || 0;
     if (!value.trim() || (conflicts.has(key) && priority <= previousPriority)) continue;
     if (!fields[key]?.trim()) { fields[key] = value; automatic[key] = value; priorities[key] = priority; conflicts.delete(key); continue; }
+    // A supplementary justificatif (supporting_document) must never overwrite, clear,
+    // or flag as conflicting any already-extracted or validated identity/vehicle field
+    // unless explicitly requested via allowSupportingOverride.
+    if (protectExistingFromSupporting) continue;
     if (comparable(fields[key]) === comparable(value) ||
         (vehicleKeys.includes(key) && identifier(fields[key]) === identifier(value))) {
       priorities[key] = Math.max(priority, previousPriority); continue;
@@ -70,11 +82,16 @@ export function rebuildOcrSuggestions(existing:Record<string,string>,state:OcrSt
  const fields={...existing};
  for(const [key,value] of Object.entries(state.automatic||{}))if(fields[key]===value)delete fields[key];
  let rebuilt={fields,state:{...state,automatic:{},priorities:{},conflicts:[]} as OcrState};
- for(const file of files.filter(includedDocument)){
+ const included = files.filter(includedDocument);
+ const ordered = [
+   ...included.filter(file => !isSupportingDocumentSource(file.fieldKey)),
+   ...included.filter(file => isSupportingDocumentSource(file.fieldKey)),
+ ];
+ for(const file of ordered){
   const extraction=(file.extraction||{}) as {fields?:Record<string,string>;fieldConfidence?:Record<string,number>;conflicts?:string[];documents?:{type:string}[]};
   const sameBuyer=!differentBuyer(rebuilt.fields,extraction.fields||{});
   const suggestions=sameBuyer?extraction.fields||{}:Object.fromEntries(Object.entries(extraction.fields||{}).filter(([key])=>!buyerKeys.includes(key)));
-  rebuilt=mergeOcrSuggestions(rebuilt.fields,rebuilt.state,suggestions,(extraction.conflicts||[]).filter(key=>sameBuyer||!buyerKeys.includes(key)),ocrFieldPriorities(extraction.fields||{},extraction.fieldConfidence||{},(extraction.documents||[]).map(d=>d.type)));
+  rebuilt=mergeOcrSuggestions(rebuilt.fields,rebuilt.state,suggestions,(extraction.conflicts||[]).filter(key=>sameBuyer||!buyerKeys.includes(key)),ocrFieldPriorities(extraction.fields||{},extraction.fieldConfidence||{},(extraction.documents||[]).map(d=>d.type)),{sourceFieldKey:file.fieldKey});
  }
  return rebuilt;
 }
