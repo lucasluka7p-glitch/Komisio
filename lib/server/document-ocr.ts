@@ -6,7 +6,8 @@ import { fileMime, MAX_FILE_BYTES } from "./storage";
 import { HttpError } from "./http";
 import { extractDocumentFields, mergeDocumentExtractions, type DocumentExtraction, type DocumentRole } from "../document-extraction";
 import { visionAvailable, readVisionImage, VisionReadError } from './vision-ocr';
-import {measureTilt,prepareOcrImage} from './ocr-image';
+import {checkOcrPreprocessing,measureTilt,prepareOcrImage} from './ocr-image';
+import {measureMemoryOperation} from './memory-telemetry';
 import { visionTextLayout, type VisionLine } from '../vision-layout';
 
 const MAX_PIXELS = 20_000_000;
@@ -64,7 +65,7 @@ export async function documentOcrAvailability(): Promise<Availability> {
     let pdf = true;
     try { await execute("pdfinfo", ["-v"], 3000); await execute("pdftotext", ["-v"], 3000); await execute("pdftoppm", ["-v"], 3000); } catch { pdf = false; }
     let preprocessing = true;
-    try { const sharp=await import('sharp');preprocessing=!!sharp.default.versions.vips; } catch { preprocessing = false; }
+    try { preprocessing = await checkOcrPreprocessing(); } catch { preprocessing = false; }
     value = { enabled: true, available: true, pdf, preprocessing, vision: await visionAvailable(), languages, reason: "ready" };
   } catch { value = { enabled: true, available: false, pdf: false, preprocessing: false, languages: [], reason: "unavailable" }; }
   cachedAvailability = { expiresAt: Date.now() + 60_000, value };
@@ -173,6 +174,10 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
   if (actualMime !== 'application/pdf') checkedImage(bytes, actualMime);
   const availability = await documentOcrAvailability();
   if (!availability.available || (actualMime === 'application/pdf' && !availability.pdf)) throw new HttpError(503, availability.reason === 'disabled' ? 'La lecture automatique est désactivée.' : 'La lecture automatique locale est indisponible.');
+  return measureMemoryOperation(
+    'ocr_extract_document',
+    { mimeCategory: actualMime === 'application/pdf' ? 'pdf' : 'image', inputBytes: bytes.byteLength },
+    async () => {
   const directory = await mkdtemp(join(tmpdir(), 'komisio-ocr-'));
   const deadline = Date.now() + TOTAL_MS;
   const warnings: string[] = [], documents: OcrDocument[] = [];
@@ -428,6 +433,9 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
     const merged = mergeDocumentExtractions(selected);
     return { ...merged, warnings: [...new Set([...merged.warnings, ...warnings])], engine: visionUsed ? 'hybrid-local' : 'tesseract-local', pagesProcessed, documents, completed: !interrupted };
   } finally { await rm(directory, { recursive: true, force: true }); }
+    },
+    { extractResultMeta: (res) => ({ engine: res.engine, pagesProcessed: res.pagesProcessed, completed: res.completed }) },
+  );
 }
 
 /** When the vehicle is already identified, the extra pass is for missing C.1/C.3 only. */

@@ -1,9 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { startPeriodicMemoryTelemetry } from './memory-telemetry.mjs';
 const base = process.env.APP_INTERNAL_URL || 'http://app:3000';
 if(!process.env.CRON_SECRET || process.env.CRON_SECRET.length < 32)throw Error('CRON_SECRET requis');
 let stopped=false;
 const shutdown = new AbortController();
-const stop = () => { stopped = true; shutdown.abort(); };
+const memoryTelemetry = startPeriodicMemoryTelemetry({ processName: 'notification-worker', logImmediate: true });
+const stop = () => { stopped = true; memoryTelemetry.stop(); shutdown.abort(); };
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
 // Also stop if the supervisor exits, including on Windows without POSIX signals.
 if (process.connected) process.once('disconnect', stop);
@@ -32,4 +34,8 @@ async function loop(path, whatsapp = false) {
   if (!stopped) await delay(wait, undefined, { signal: shutdown.signal }).catch(() => {});
  }
 }
-await Promise.all([loop('/api/cron/notifications'),loop('/api/cron/presidentsiv',true), ...(process.env.WHATSAPP_ENABLED === 'true' ? [loop('/api/cron/whatsapp', true), loop('/api/cron/whatsapp/outbox', true),loop('/api/cron/whatsapp/supplier',true)] : [])]);
+try {
+  await Promise.all([loop('/api/cron/notifications'),loop('/api/cron/presidentsiv',true), ...(process.env.WHATSAPP_ENABLED === 'true' ? [loop('/api/cron/whatsapp', true), loop('/api/cron/whatsapp/outbox', true),loop('/api/cron/whatsapp/supplier',true)] : [])]);
+} finally {
+  memoryTelemetry.stop();
+}
