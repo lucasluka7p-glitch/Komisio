@@ -1,6 +1,7 @@
 import {ownershipPrompt} from '../ownership-review';
 import {notificationDestinations} from './whatsapp-result-route';
 import {recordDeduplicatedSignal,recordSignal} from './operations-signals';
+import {classifyWhatsAppJobLane,classifyWhatsAppMessageType,recordWhatsAppSlowSignal,selectEligibleWhatsAppJobs,whatsappOcrQueue,type WhatsAppJobLane} from './whatsapp-ocr-queue';
 import {buyerFragment, buyerNameMatch, consolidateBuyerFragments} from '../whatsapp-buyer-fragments';
 import { registrationPacket } from '../whatsapp-registration-packet';
 import {excludedDocument,includedDocument} from '../document-matching';
@@ -696,16 +697,52 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
   if (command.command === 'support') { if (command.argument.length < 3) {await reply('💬 Écrivez support suivi de votre message.\nExemple : support dossier 1042, besoin d’aide.');return;} await serializable(async tx => { const targetId = `whatsapp-support:${job.id}`; if (await tx.auditLog.findFirst({ where: { targetId, action: 'WHATSAPP_SUPPORT' } })) return; await queueAdmins(tx, `💬 Support WhatsApp — compte ${binding.userId}\n${command.argument.slice(0, 2500)}`); await tx.auditLog.create({ data: { actorId: binding.userId, action: 'WHATSAPP_SUPPORT', targetId, details: { text: command.argument.slice(0, 2500) } } }); }); await reply('✅ Votre message a été transmis à l’équipe.'); return; }
   await reply(await automaticWhatsAppEnabled()?whatsappAutomaticHelp:await directProcessingEnabled()?whatsappDirectHelp:whatsappHelp);
 }
-export async function processWhatsAppJobs() {
+export async function processWhatsAppJobs(options?: { lane?: 'all' | WhatsAppJobLane; withinOcrQueue?: boolean }) {
   if (!whatsappConfigured()) return { configured: false, processed: 0 };
+  const lane = options?.lane ?? 'all';
   const stale = new Date(Date.now() - 5 * 60000);
   await expireHeldPieces();
   await db.whatsAppInbound.updateMany({where:{status:'OCR_READING',lockedAt:{lt:stale}},data:{status:'OCR_REPAIR',lockedAt:null}});
   await db.whatsAppInbound.updateMany({ where: { status: 'PROCESSING', lockedAt: { lt: stale } }, data: { status: 'PENDING', lockedAt: null } });
   await db.whatsAppBinding.updateMany({ where: { processingAt: { lt: stale } }, data: { processingAt: null } });
   // Keep internal rereads outside the chat queue, including during rolling deploys.
-  const candidates = await db.whatsAppInbound.findMany({ where: { OR:[{status:'PENDING'},{status:'OCR_REPAIR',id:{startsWith:'ocr-repair:'}}], binding: { processingAt: null, bot: { enabled: true } } }, orderBy: [{ messageAt: 'asc' }, { createdAt: 'asc' }], take: 20 });
+  // Select head-of-line jobs per binding so FIFO draft ordering is preserved while
+  // fast text messages on other bindings never wait behind heavy media/OCR jobs.
+  const rawCandidates = await db.whatsAppInbound.findMany({
+    where: {
+      OR: [{ status: 'PENDING' }, { status: 'OCR_REPAIR', id: { startsWith: 'ocr-repair:' } }],
+      binding: { processingAt: null, bot: { enabled: true } },
+    },
+    orderBy: [{ messageAt: 'asc' }, { createdAt: 'asc' }],
+    take: 60,
+  });
+  const candidates = selectEligibleWhatsAppJobs(rawCandidates, lane);
   for (const job of candidates) {
+    const jobLane = classifyWhatsAppJobLane(job);
+    const messageType = classifyWhatsAppMessageType(job);
+    // Enforce global concurrency = 1 for heavy media/OCR jobs (512 MiB Render RAM cap).
+    if (jobLane === 'ocr') {
+      if (!options?.withinOcrQueue && whatsappOcrQueue.stats().active) {
+        if (lane === 'ocr') return { configured: true, processed: 0, busy: true };
+        continue;
+      }
+      const activeOcr = await db.whatsAppInbound.count({
+        where: {
+          OR: [
+            { status: 'OCR_READING', lockedAt: { gte: stale } },
+            {
+              status: 'PROCESSING',
+              lockedAt: { gte: stale },
+              OR: ['image', 'document', 'video'].map(type => ({ payload: { path: ['type'], equals: type } })),
+            },
+          ],
+        },
+      });
+      if (activeOcr > 0) {
+        if (lane === 'ocr') return { configured: true, processed: 0, busy: true };
+        continue;
+      }
+    }
     const binding = await db.whatsAppBinding.findUnique({ where: { id: job.bindingId }, include: { user: true, bot: true } });
     if (!binding?.active || !binding.bot.enabled || binding.bot.archived || binding.user.disabled || !binding.user.accessReady || (binding.groupId && whatsappTransport() === 'CLOUD' && process.env.WHATSAPP_GROUPS_ENABLED !== 'true') || job.messageAt.getTime() + DAY < Date.now()) { if(job.id.startsWith('deposit:')){
       const key=(job.payload as WhatsAppMessage).storageKey;
@@ -715,20 +752,29 @@ export async function processWhatsAppJobs() {
     const lease = new Date();
     const claimed = await db.whatsAppBinding.updateMany({ where: { id: binding.id, processingAt: null, active: true }, data: { processingAt: lease } }); if (!claimed.count) continue;
     const started = Date.now(); let outcome = 'DONE';
-    try {
-      const claim = await db.whatsAppInbound.updateMany({ where: { id: job.id, status: job.status }, data: { status: job.status==='OCR_REPAIR'?'OCR_READING':'PROCESSING', lockedAt: new Date(), attempts: { increment: 1 } } }); if (!claim.count) continue;
+    let claimedJob = false;
+    const runJob = async () => {
       // Internal OCR repairs never impersonate a chat message or trigger a submission.
       if(job.id.startsWith('ocr-repair:')){
         const {fileId,version}=job.payload as {fileId:string;version:number};
         if(!fileId||!Number.isSafeInteger(version))throw new HttpError(400,'Relecture invalide.');
         await reprocessWhatsAppFile(binding.id,fileId,job.id,version);
         await db.whatsAppInbound.update({where:{id:job.id},data:{status:'DONE',lockedAt:null,error:null,payload:{}}});
-        return {configured:true,processed:1};
+        return { repairDone: true as const };
       }
       const result=await handleWhatsAppJob(binding,job);
       if(result?.heldVehicle)await db.whatsAppInbound.update({where:{id:job.id},data:{status:'WAITING_VEHICLE',lockedAt:null,error:null,payload:{...(job.payload as Prisma.JsonObject),heldVehicle:{...result.heldVehicle}}}});
       else if(result?.heldBuyer)await db.whatsAppInbound.update({where:{id:job.id},data:{status:'WAITING_BUYER',lockedAt:null,error:null,payload:{buyerFields:result.heldBuyer}}});
       else await db.whatsAppInbound.update({ where: { id: job.id }, data: { status: 'DONE', lockedAt: null, error: null, payload: {} } });
+      return { repairDone: false as const };
+    };
+    try {
+      const claim = await db.whatsAppInbound.updateMany({ where: { id: job.id, status: job.status }, data: { status: job.status==='OCR_REPAIR'?'OCR_READING':'PROCESSING', lockedAt: new Date(), attempts: { increment: 1 } } }); if (!claim.count) continue;
+      claimedJob = true;
+      const runOutcome = jobLane === 'ocr' && !options?.withinOcrQueue
+        ? await whatsappOcrQueue.enqueue(() => runJob())
+        : await runJob();
+      if (runOutcome.repairDone) return { configured: true, processed: 1 };
     } catch (error) {
       outcome = error instanceof HttpError&&error.status<500?'REJECTED':'FAILED';
       await recordSignal({kind:outcome==='REJECTED'?'wa_rejected':'wa_failed',ref:'binding:'+binding.id,...(error instanceof HttpError?{status:error.status}:{})});
@@ -741,14 +787,41 @@ export async function processWhatsAppJobs() {
       if(!job.id.startsWith('ocr-repair:'))await queueWhatsAppReply(binding, `${job.id}:error`, message);
     } finally {
       await db.whatsAppBinding.updateMany({ where: { id: binding.id, processingAt: lease }, data: { processingAt: null } });
-      if(started-job.createdAt.getTime()>15000||Date.now()-started>10000)await recordSignal({kind:'wa_slow',ref:'binding:'+binding.id,elapsedMs:Date.now()-job.createdAt.getTime()});
-      console.info(JSON.stringify({ event: 'whatsapp_job', kind: (job.payload as { type?: string }).type || 'unknown', outcome, queueDelayMs: started - job.createdAt.getTime(), durationMs: Date.now() - started }));
+      if (claimedJob) {
+        const queueDelayMs = Math.max(0, started - job.createdAt.getTime());
+        const durationMs = Math.max(0, Date.now() - started);
+        const { evaluation } = await recordWhatsAppSlowSignal({ messageType, queueDelayMs, durationMs });
+        console.info(JSON.stringify({
+          event: 'whatsapp_job',
+          lane: jobLane,
+          messageType,
+          kind: (job.payload as { type?: string }).type || 'unknown',
+          outcome,
+          queueDelayMs,
+          durationMs,
+          slow: evaluation.slow,
+          ...(evaluation.slow ? { slowCause: evaluation.cause, slowStatus: evaluation.status } : {}),
+        }));
+      }
     }
     try{await automaticallySubmitWhatsAppDraft((await activeDraft(binding))?.id);}catch{console.error('Automatic WhatsApp submission deferred; dossier preserved.');}
     return { configured: true, processed: 1 };
   }
-  try{if(await automaticallySubmitWhatsAppDraft())return {configured:true,processed:1};}catch{console.error('Automatic WhatsApp submission deferred; dossier preserved.');}
+  if (lane !== 'ocr') {
+    try{if(await automaticallySubmitWhatsAppDraft())return {configured:true,processed:1};}catch{console.error('Automatic WhatsApp submission deferred; dossier preserved.');}
+  }
   return { configured: true, processed: 0 };
+}
+
+export async function processWhatsAppTextJobs() {
+  return processWhatsAppJobs({ lane: 'text' });
+}
+
+export async function processWhatsAppOcrJobs() {
+  if (!whatsappConfigured()) return { configured: false, processed: 0 };
+  const attempt = await whatsappOcrQueue.tryRunExclusive(() => processWhatsAppJobs({ lane: 'ocr', withinOcrQueue: true }));
+  if (attempt.busy) return { configured: true, processed: 0, busy: true };
+  return attempt.result;
 }
 import {receiptRoute,scheduleVerifiedPilot} from './receipt-route';
 export async function processWhatsAppOutbox() {

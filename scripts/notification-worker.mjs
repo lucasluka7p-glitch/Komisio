@@ -9,7 +9,7 @@ const stop = () => { stopped = true; memoryTelemetry.stop(); shutdown.abort(); }
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
 // Also stop if the supervisor exits, including on Windows without POSIX signals.
 if (process.connected) process.once('disconnect', stop);
-if (process.env.WHATSAPP_ENABLED === 'true') console.info('WhatsApp worker: traitement continu activé, contrôle à vide toutes les 2 secondes.');
+if (process.env.WHATSAPP_ENABLED === 'true') console.info('WhatsApp worker: traitement continu activé (file texte + file OCR dédiée concurrence 1), contrôle à vide toutes les 2 secondes.');
 // Render starts this process beside Next. Wait for readiness instead of logging
 // five false outages and delaying the first notification by thirty seconds.
 while(!stopped){
@@ -22,7 +22,12 @@ async function loop(path, whatsapp = false) {
   let wait = whatsapp ? 2000 : 30000;
   try {
    const headers = {authorization:`Bearer ${process.env.CRON_SECRET}`};
-   if (path === '/api/cron/whatsapp') headers['x-komisio-separate-outbox'] = '1';
+   if (path === '/api/cron/whatsapp') {
+    headers['x-komisio-separate-outbox'] = '1';
+    headers['x-komisio-separate-ocr'] = '1';
+   } else if (path === '/api/cron/whatsapp/ocr') {
+    headers['x-komisio-separate-outbox'] = '1';
+   }
    const response = await fetch(url, {method:'POST',headers,signal:AbortSignal.any([shutdown.signal, AbortSignal.timeout(65000)])});
    if (!response.ok) { await response.body?.cancel();console.error(JSON.stringify({event:'worker_http_error',worker:path,status:response.status})); wait = whatsapp ? 5000 : 30000; }
    else {
@@ -35,7 +40,7 @@ async function loop(path, whatsapp = false) {
  }
 }
 try {
-  await Promise.all([loop('/api/cron/notifications'),loop('/api/cron/presidentsiv',true), ...(process.env.WHATSAPP_ENABLED === 'true' ? [loop('/api/cron/whatsapp', true), loop('/api/cron/whatsapp/outbox', true),loop('/api/cron/whatsapp/supplier',true)] : [])]);
+  await Promise.all([loop('/api/cron/notifications'),loop('/api/cron/presidentsiv',true), ...(process.env.WHATSAPP_ENABLED === 'true' ? [loop('/api/cron/whatsapp', true), loop('/api/cron/whatsapp/ocr', true), loop('/api/cron/whatsapp/outbox', true),loop('/api/cron/whatsapp/supplier',true)] : [])]);
 } finally {
   memoryTelemetry.stop();
 }
