@@ -7,6 +7,9 @@ import {
   applyVisionAiFallback,
   resetVisionAiStateForTests,
   VISION_AI_MAX_CONFIDENCE,
+  VISION_AI_ALWAYS_FIELD_CONFIDENCE,
+  parseVisionAiMode,
+  resolveVisionAiConfig,
   type VisionAiFallbackLog,
 } from "../lib/server/vision-ai-fallback";
 
@@ -495,4 +498,430 @@ test("vision-ai-fallback: supporting_document never triggers Vision AI and never
   );
   assert.equal(merged.fields.registration, "AA-123-BB");
   assert.equal(merged.fields.buyerLastName, "DUPONT");
+});
+
+// ---------------------------------------------------------------------------
+// PR #15 — OCR_VISION_AI_MODE=always
+// ---------------------------------------------------------------------------
+
+const ALWAYS_ENV = {
+  OCR_VISION_AI_ENABLED: "true",
+  OCR_VISION_AI_API_KEY: "test-key",
+  OCR_VISION_AI_MODE: "always",
+};
+
+function completeLocalRegistration(): DocumentExtraction {
+  return makeLocalExtraction({
+    documentType: "registration",
+    confidence: 95,
+    fields: {
+      registration: "AA-123-BB",
+      vin: "VF1TEST0000000001",
+      formulaNumber: "2024AB12345",
+      holderIdentity: "DUPONT CLAIRE",
+    },
+    fieldConfidence: { registration: 99, vin: 95, formulaNumber: 93, holderIdentity: 91 },
+    providerFields: { registration: "AA-123-BB", vin: "VF1TEST0000000001", holderIdentity: "DUPONT CLAIRE" },
+    providerConfidence: { registration: 99, vin: 95, holderIdentity: 91 },
+  });
+}
+
+test("vision-ai always: parseVisionAiMode is safe (trim, case-insensitive, default fallback)", () => {
+  assert.equal(parseVisionAiMode(undefined), "fallback");
+  assert.equal(parseVisionAiMode(""), "fallback");
+  assert.equal(parseVisionAiMode("  ALWAYS "), "always");
+  assert.equal(parseVisionAiMode("Always"), "always");
+  assert.equal(parseVisionAiMode("fallback"), "fallback");
+  assert.equal(parseVisionAiMode("alway"), "fallback");
+  assert.equal(resolveVisionAiConfig({ OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "k" }).maxCallsPerDraft, 3);
+  assert.equal(resolveVisionAiConfig({ ...ALWAYS_ENV }).maxCallsPerDraft, 10);
+  assert.equal(resolveVisionAiConfig({ ...ALWAYS_ENV, OCR_VISION_AI_MAX_CALLS_PER_DRAFT: "4" }).maxCallsPerDraft, 4);
+});
+
+test("vision-ai always: calls Gemini systematically even when local OCR is DONE and complete", async () => {
+  resetVisionAiStateForTests();
+  let fetchCalls = 0;
+  const mockFetch: typeof fetch = async () => {
+    fetchCalls += 1;
+    return makeGeminiResponse({
+      documentType: "registration",
+      detectedDocumentKind: "registration_certificate",
+      registration: "AA-123-BB",
+      vin: "VF1TEST0000000001",
+      formulaNumber: "2024AB12345",
+      holderIdentity: "DUPONT CLAIRE",
+    });
+  };
+  const localResult = completeLocalRegistration();
+
+  // fallback : OCR local complet => aucun appel
+  const fallbackLogs: VisionAiFallbackLog[] = [];
+  const fallbackRes = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult,
+    role: "registration",
+    ocrStatus: "DONE",
+    env: { OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "test-key" },
+    fetchImpl: mockFetch,
+    logger: (e) => fallbackLogs.push(e),
+  });
+  assert.equal(fetchCalls, 0);
+  assert.equal(fallbackRes.used, false);
+  assert.equal(fallbackLogs.length, 0);
+
+  // always : appel systématique, champs locaux >= 90 conservés
+  const logs: VisionAiFallbackLog[] = [];
+  const res = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "application/pdf",
+    localResult,
+    role: "registration",
+    ocrStatus: "DONE",
+    env: ALWAYS_ENV,
+    fetchImpl: mockFetch,
+    logger: (e) => logs.push(e),
+  });
+  assert.equal(fetchCalls, 1);
+  assert.equal(res.mode, "always");
+  assert.equal(res.triggeredReason, "always_mode");
+  assert.deepEqual(res.extraction.fields, localResult.fields);
+  assert.equal(res.extraction.fieldConfidence.registration, 99);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].mode, "always");
+});
+
+test("vision-ai always: disabled flag still wins over always mode", async () => {
+  resetVisionAiStateForTests();
+  let fetchCalls = 0;
+  const res = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult: completeLocalRegistration(),
+    env: { OCR_VISION_AI_MODE: "always", OCR_VISION_AI_API_KEY: "test-key" },
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return makeGeminiResponse({});
+    },
+  });
+  assert.equal(fetchCalls, 0);
+  assert.equal(res.outcome, "skipped_disabled");
+});
+
+test("vision-ai always: default per-draft cap is 10 (11th skipped), fallback stays 3, explicit env overrides both", async () => {
+  const localResult = makeLocalExtraction({ documentType: "registration", confidence: 20 });
+  const runCalls = async (env: Record<string, string>, draftId: string, attempts: number) => {
+    let fetchCalls = 0;
+    const mockFetch: typeof fetch = async () => {
+      fetchCalls += 1;
+      return makeGeminiResponse({ documentType: "registration", holderIdentity: "LEFEBVRE PAUL" });
+    };
+    const outcomes: string[] = [];
+    for (let i = 0; i < attempts; i++) {
+      const res = await applyVisionAiFallback({
+        bytes: SYNTHETIC_IMAGE,
+        mimeType: "image/jpeg",
+        localResult,
+        draftId,
+        env,
+        fetchImpl: mockFetch,
+        logger: () => {},
+      });
+      outcomes.push(res.outcome);
+    }
+    return { fetchCalls, outcomes };
+  };
+
+  resetVisionAiStateForTests();
+  const always = await runCalls(ALWAYS_ENV, "draft-always-cap", 11);
+  assert.equal(always.fetchCalls, 10);
+  assert.equal(always.outcomes[3], "filled");
+  assert.equal(always.outcomes[9], "filled");
+  assert.equal(always.outcomes[10], "skipped_cap");
+
+  resetVisionAiStateForTests();
+  const fallback = await runCalls({ OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "test-key" }, "draft-fallback-cap", 4);
+  assert.equal(fallback.fetchCalls, 3);
+  assert.equal(fallback.outcomes[3], "skipped_cap");
+
+  resetVisionAiStateForTests();
+  const alwaysOverride = await runCalls({ ...ALWAYS_ENV, OCR_VISION_AI_MAX_CALLS_PER_DRAFT: "2" }, "draft-always-override", 3);
+  assert.equal(alwaysOverride.fetchCalls, 2);
+  assert.equal(alwaysOverride.outcomes[2], "skipped_cap");
+
+  resetVisionAiStateForTests();
+  const fallbackOverride = await runCalls(
+    { OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "test-key", OCR_VISION_AI_MAX_CALLS_PER_DRAFT: "5" },
+    "draft-fallback-override",
+    6,
+  );
+  assert.equal(fallbackOverride.fetchCalls, 5);
+  assert.equal(fallbackOverride.outcomes[5], "skipped_cap");
+});
+
+test("vision-ai always: valid Gemini fields replace missing or uncertain (< 90) local fields at 92, MRZ 99 and >= 90 preserved", async () => {
+  resetVisionAiStateForTests();
+  const mockFetch: typeof fetch = async () =>
+    makeGeminiResponse({
+      documentType: "registration",
+      detectedDocumentKind: "registration_certificate",
+      registration: "ZZ-999-ZZ",
+      vin: "VF1TEST0000000009",
+      formulaNumber: "2024AB12345",
+      holderIdentity: "DURAND MARIE",
+      holderAddress: "5 AVENUE DES TESTS 69003 LYON",
+    });
+
+  const localResult = makeLocalExtraction({
+    documentType: "registration",
+    confidence: 80,
+    fields: {
+      registration: "AA-123-BB",
+      vin: "VF1TEST0000000001",
+      formulaNumber: "2024AB12345",
+      holderIdentity: "DURNAD MARIE",
+    },
+    fieldConfidence: { registration: 99, vin: 95, formulaNumber: 70, holderIdentity: 75 },
+    providerFields: { holderIdentity: "DURNAD MARIE" },
+    providerConfidence: { holderIdentity: 75 },
+  });
+
+  const res = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult,
+    role: "registration",
+    ocrStatus: "DONE",
+    env: ALWAYS_ENV,
+    fetchImpl: mockFetch,
+    logger: () => {},
+  });
+
+  assert.equal(res.used, true);
+  assert.equal(res.extraction.fields.registration, "AA-123-BB");
+  assert.equal(res.extraction.fieldConfidence.registration, 99);
+  assert.equal(res.extraction.fields.vin, "VF1TEST0000000001");
+  assert.equal(res.extraction.fieldConfidence.vin, 95);
+  assert.equal(res.extraction.fields.holderIdentity, "DURAND MARIE");
+  assert.equal(res.extraction.fieldConfidence.holderIdentity, VISION_AI_ALWAYS_FIELD_CONFIDENCE);
+  assert.equal(res.extraction.providerFields?.holderIdentity, "DURAND MARIE");
+  assert.equal(res.extraction.providerConfidence?.holderIdentity, VISION_AI_ALWAYS_FIELD_CONFIDENCE);
+  assert.equal(res.extraction.fields.holderAddress, "5 AVENUE DES TESTS 69003 LYON");
+  assert.equal(res.extraction.fieldConfidence.holderAddress, VISION_AI_ALWAYS_FIELD_CONFIDENCE);
+  assert.ok(VISION_AI_ALWAYS_FIELD_CONFIDENCE >= 90 && VISION_AI_ALWAYS_FIELD_CONFIDENCE < 99);
+  assert.ok(res.extraction.confidence < 99);
+
+  // fallback : un champ local à 75 (entre 60 et 90) reste conservé (comportement PR #14)
+  resetVisionAiStateForTests();
+  const fallbackRes = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult,
+    role: "registration",
+    env: { OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "test-key" },
+    fetchImpl: mockFetch,
+    logger: () => {},
+  });
+  assert.equal(fallbackRes.extraction.fields.holderIdentity, "DURNAD MARIE");
+});
+
+test("vision-ai always: invalid Gemini values are rejected by deterministic validators", async () => {
+  resetVisionAiStateForTests();
+  const localResult = makeLocalExtraction({
+    documentType: "registration",
+    confidence: 70,
+    fields: { registration: "AA-123-BB", holderIdentity: "X" },
+    fieldConfidence: { registration: 80, holderIdentity: 40 },
+  });
+  const res = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult,
+    role: "registration",
+    env: ALWAYS_ENV,
+    fetchImpl: async () =>
+      makeGeminiResponse({
+        documentType: "registration",
+        registration: "NOT-A-PLATE",
+        vin: "SHORT",
+        holderIdentity: "N",
+        holderAddress: "sans code postal",
+      }),
+    logger: () => {},
+  });
+  assert.equal(res.extraction.fields.registration, "AA-123-BB");
+  assert.equal(res.extraction.fields.vin, undefined);
+  assert.equal(res.extraction.fields.holderAddress, undefined);
+});
+
+test("vision-ai always: reclassifies locally unknown / supporting_document pieces identified by Gemini", async () => {
+  const cases: Array<{
+    kind: string;
+    payload: Record<string, unknown>;
+    expectedType: string;
+    check: (e: DocumentExtraction) => void;
+    sourceFieldKey?: string;
+  }> = [
+    {
+      kind: "registration_certificate",
+      payload: { registration: "GH-321-JK", vin: "VF1TEST0000000002", holderIdentity: "MOREAU ANNE" },
+      expectedType: "registration",
+      sourceFieldKey: "supporting_document",
+      check: (e) => {
+        assert.equal(e.fields.registration, "GH-321-JK");
+        assert.equal(e.fields.holderIdentity, "MOREAU ANNE");
+        assert.equal(e.fieldConfidence.registration, VISION_AI_ALWAYS_FIELD_CONFIDENCE);
+      },
+    },
+    {
+      kind: "buyer_identity",
+      payload: { lastName: "MARTIN", firstName: "LUCAS", birthDate: "1992-08-21", sex: "M" },
+      expectedType: "identity",
+      check: (e) => {
+        assert.equal(e.fields.buyerLastName, "MARTIN");
+        assert.equal(e.fields.buyerFirstName, "LUCAS");
+        assert.equal(e.providerFields?.buyerSex, "M");
+      },
+    },
+    {
+      kind: "sale_certificate",
+      payload: { registration: "GH-321-JK", saleDate: "2026-03-02", saleBuyerFullName: "MARTIN LUCAS" },
+      expectedType: "sale",
+      check: (e) => {
+        assert.equal(e.fields.saleDate, "2026-03-02");
+        assert.equal(e.providerFields?.saleBuyerFullName, "MARTIN LUCAS");
+      },
+    },
+    {
+      kind: "address_proof",
+      payload: { address: "8 RUE DES LILAS 75014 PARIS" },
+      expectedType: "address",
+      sourceFieldKey: "supporting_document",
+      check: (e) => {
+        assert.equal(e.fields.deliveryAddress, "8 RUE DES LILAS 75014 PARIS");
+      },
+    },
+  ];
+
+  for (const c of cases) {
+    resetVisionAiStateForTests();
+    const logs: VisionAiFallbackLog[] = [];
+    let schemaProps: Record<string, unknown> = {};
+    const localResult = makeLocalExtraction({ documentType: "unknown", confidence: 15 });
+    const res = await applyVisionAiFallback({
+      bytes: SYNTHETIC_IMAGE,
+      mimeType: "image/jpeg",
+      localResult,
+      sourceFieldKey: c.sourceFieldKey ?? null,
+      env: ALWAYS_ENV,
+      fetchImpl: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { generationConfig: { responseSchema: { properties: Record<string, unknown> } } };
+        schemaProps = body.generationConfig.responseSchema.properties;
+        return makeGeminiResponse({ documentType: "other", detectedDocumentKind: c.kind, ...c.payload });
+      },
+      logger: (e) => logs.push(e),
+    });
+    assert.ok(schemaProps.detectedDocumentKind, "detectedDocumentKind must be in always-mode schema");
+    assert.equal(res.used, true, c.kind);
+    assert.equal(res.extraction.documentType, c.expectedType, c.kind);
+    c.check(res.extraction);
+    assert.equal(res.reclassifiedTo, c.expectedType);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].mode, "always");
+    assert.equal(logs[0].reclassifiedFrom, c.sourceFieldKey === "supporting_document" ? "supporting_document" : "unknown");
+    assert.equal(logs[0].reclassifiedTo, c.expectedType);
+    const serialized = JSON.stringify(logs[0]);
+    for (const pii of ["MOREAU", "MARTIN", "LUCAS", "GH-321-JK", "LILAS", "VF1TEST"]) assert.ok(!serialized.includes(pii), pii);
+  }
+
+  // Gemini classe en pièce complémentaire : pas de reclassement
+  resetVisionAiStateForTests();
+  const noReclass = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult: makeLocalExtraction({ documentType: "unknown", confidence: 15 }),
+    env: ALWAYS_ENV,
+    fetchImpl: async () => makeGeminiResponse({ documentType: "other", detectedDocumentKind: "supporting_document" }),
+    logger: () => {},
+  });
+  assert.equal(noReclass.used, false);
+  assert.equal(noReclass.extraction.documentType, "unknown");
+
+  // fallback : supporting_document toujours ignoré
+  resetVisionAiStateForTests();
+  let fallbackFetch = 0;
+  const fallbackSupporting = await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult: makeLocalExtraction({ documentType: "unknown", confidence: 15 }),
+    sourceFieldKey: "supporting_document",
+    env: { OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "test-key" },
+    fetchImpl: async () => {
+      fallbackFetch += 1;
+      return makeGeminiResponse({});
+    },
+    logger: () => {},
+  });
+  assert.equal(fallbackFetch, 0);
+  assert.equal(fallbackSupporting.outcome, "skipped_supporting_document");
+});
+
+test("vision-ai always: Gemini timeout / HTTP 500 / invalid JSON falls back to local OCR result", async () => {
+  const localResult = completeLocalRegistration();
+  const failures: Array<{ fetchImpl: typeof fetch; outcome: string }> = [
+    {
+      outcome: "timeout",
+      fetchImpl: async () => {
+        const err = new Error("The operation was aborted");
+        err.name = "AbortError";
+        throw err;
+      },
+    },
+    { outcome: "error", fetchImpl: async () => new Response("boom", { status: 500 }) },
+    {
+      outcome: "error",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{bad" }] } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    },
+  ];
+  for (const f of failures) {
+    resetVisionAiStateForTests();
+    const logs: VisionAiFallbackLog[] = [];
+    const res = await applyVisionAiFallback({
+      bytes: SYNTHETIC_IMAGE,
+      mimeType: "image/jpeg",
+      localResult,
+      role: "registration",
+      ocrStatus: "DONE",
+      env: { ...ALWAYS_ENV, OCR_VISION_AI_TIMEOUT_MS: "1000" },
+      fetchImpl: f.fetchImpl,
+      logger: (e) => logs.push(e),
+    });
+    assert.equal(res.used, false);
+    assert.equal(res.outcome, f.outcome);
+    assert.equal(res.extraction, localResult);
+    assert.equal(logs[0].mode, "always");
+  }
+});
+
+test("vision-ai: structured log includes mode and zero PII in fallback mode too", async () => {
+  resetVisionAiStateForTests();
+  const logs: VisionAiFallbackLog[] = [];
+  await applyVisionAiFallback({
+    bytes: SYNTHETIC_IMAGE,
+    mimeType: "image/jpeg",
+    localResult: makeLocalExtraction({ documentType: "registration", confidence: 20 }),
+    env: { OCR_VISION_AI_ENABLED: "true", OCR_VISION_AI_API_KEY: "secret-test-key" },
+    fetchImpl: async () => makeGeminiResponse({ documentType: "registration", holderIdentity: "BERNARD LUC" }),
+    logger: (e) => logs.push(e),
+  });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].mode, "fallback");
+  assert.equal(logs[0].reclassifiedFrom, undefined);
+  const serialized = JSON.stringify(logs[0]);
+  assert.ok(!serialized.includes("BERNARD"));
+  assert.ok(!serialized.includes("secret-test-key"));
 });
