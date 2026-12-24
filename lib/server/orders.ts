@@ -10,6 +10,7 @@ import { z } from "zod";
 import { isVehicleTransferService, usesStructuredCustomer, serviceCustomerName } from "../catalog";
 import { Prisma } from "@prisma/client";
 import { serializable } from "./db";
+import { classifyAndPersistOrderInTx } from "./order-error-cause";
 import { HttpError } from "./http";
 import {
   fieldDefinition,
@@ -286,6 +287,7 @@ export async function createOrder(
     if(direct){await queueAdmins(tx,provider?.manualReview?('📋 Dossier WW #'+order.number+' à vérifier manuellement dans Komisio.'):`📋 Nouveau dossier #${order.number} (${service.name}) en traitement direct.`);await queueProcessingDossier(tx,order.id);}
     else if (tariff.requiresQuote) await queueAdmins(tx, `📋 Nouveau dossier #${order.number} (${service.name}) à étudier pour devis.`);
     else if (input.paymentMethod === "WALLET") await reserveOrderWallet(tx, order.id, true);
+    await classifyAndPersistOrderInTx(tx, order.id);
     return tx.order.findUniqueOrThrow({
       where: { id: order.id },
       include: orderInclude,

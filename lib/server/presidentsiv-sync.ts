@@ -7,6 +7,7 @@ import {feedbackState,isProviderFailure,providerFeedbackKey,providerFailureNote}
 import {publishProviderFeedback} from './provider-feedback';
 import {randomUUID,createHash} from 'node:crypto';
 import {db,serializable} from './db';
+import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {PresidentSivClient,decryptPresidentSiv,encryptPresidentSiv} from './presidentsiv-client';
 import {providerSnapshot} from '../presidentsiv-status';
 import {fileMime,storeFile,removeFile} from './storage';
@@ -205,6 +206,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     await tx.document.update({where:{id:staged[0].id},data:{publishedAt:now}});
     await tx.presidentSivSubmission.update({where:{id:row.id},data:{importedReceipts:docs,externalStatus:'COMPLETED',
      lastSyncedAt:now,syncError:null,version:{increment:1}}});
+    await classifyAndPersistOrderInTx(tx,order.id);
     return;
    }
    const statusChanged=current.externalStatus!==snapshot.status,active=['PROCESSING','ACTION_REQUIRED'].includes(order.status),action=['FAILED','REFUSED','NEEDS_MANUAL','CANCELLED'].includes(snapshot.status!);
@@ -245,6 +247,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    await tx.presidentSivSubmission.update({where:{id:row.id},data:{externalStatus:snapshot.status,externalError:snapshot.error,feedbackState:nextFeedback,lastSyncedAt:now,nextSyncAt:new Date(Date.now()+syncDelay),syncError:localError,importedReceipts:docs,version:{increment:1}}});
    stage='audit';
    if(statusChanged||staged.length||feedbackImage)await tx.auditLog.create({data:{actorId:order.userId,action:'PRESIDENTSIV_SYNC',targetId:row.id,details:{externalStatus:snapshot.status,files:staged.length,feedbackImage:!!feedbackImage}}});
+   if(statusChanged||snapshot.status==='COMPLETED'||action||isProviderFailure(snapshot.status))await classifyAndPersistOrderInTx(tx,order.id);
   });
   committed=true;
   if(isProviderFailure(snapshot.status)&&(row.externalStatus!==snapshot.status||row.externalError!==snapshot.error))await recordSignal({kind:providerFailureSignal(snapshot.error,snapshot.status!),ref:'order:'+row.orderId});

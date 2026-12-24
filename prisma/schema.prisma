@@ -184,6 +184,7 @@ model Order {
   @@index([status, createdAt])
   @@index([errorCause, createdAt], map: "Order_errorCause_createdAt_idx")
   @@index([rootOrderId], map: "Order_rootOrderId_idx")
+  @@index([serviceId], map: "Order_serviceId_idx")
 }
 
 model ClientServicePrice {
@@ -197,6 +198,7 @@ model ClientServicePrice {
   minimumCents Int @default(0)
   updatedAt DateTime @updatedAt
   @@id([userId, serviceId])
+  @@index([serviceId], map: "ClientServicePrice_serviceId_idx")
 }
 
 model LoginAttempt {
@@ -258,6 +260,8 @@ model Document {
   supplierMessages SupplierMessage[]
   createdAt DateTime     @default(now())
   @@index([ownerId, orderId])
+  @@index([orderId], map: "Document_orderId_idx")
+  @@index([serviceId], map: "Document_serviceId_idx")
 }
 
 model Payment {
@@ -284,6 +288,7 @@ model Payment {
   ledger           LedgerEntry?
   @@unique([userId, idempotencyKey])
   @@index([status, createdAt])
+  @@index([orderId], map: "Payment_orderId_idx")
 }
 
 model LedgerEntry {
@@ -303,6 +308,7 @@ model LedgerEntry {
   actorId      String?
   createdAt    DateTime   @default(now())
   @@index([userId, createdAt])
+  @@index([orderId], map: "LedgerEntry_orderId_idx")
 }
 
 model OrderWalletReservation {
@@ -327,6 +333,7 @@ model AuditLog {
   details   Json
   createdAt DateTime @default(now())
   @@index([targetId, createdAt])
+  @@index([actorId], map: "AuditLog_actorId_idx")
 }
 
 model NotificationOutbox {
@@ -412,6 +419,7 @@ model WorkflowSettings {
   sendingAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  @@index([supplierBotId], map: "WorkflowSettings_supplierBotId_idx")
 }
 
 enum ProcessingDestination {
@@ -502,6 +510,7 @@ model SupplierDispatch {
   createdAt DateTime @default(now())
   messages SupplierMessage[]
   @@index([orderId,createdAt])
+  @@index([botId], map: "SupplierDispatch_botId_idx")
 }
 
 model SupplierMessage {
@@ -523,6 +532,7 @@ model SupplierMessage {
   sentAt DateTime?
   @@unique([dispatchId,position])
   @@index([status,createdAt])
+  @@index([documentId], map: "SupplierMessage_documentId_idx")
 }
 
 model WhatsAppBinding {
@@ -544,6 +554,7 @@ model WhatsAppBinding {
   outbox WhatsAppOutbox[]
   @@unique([botId, phone, conversation])
   @@index([botId, active])
+  @@index([userId], map: "WhatsAppBinding_userId_idx")
 }
 
 model WhatsAppInbound {
@@ -558,6 +569,7 @@ model WhatsAppInbound {
   error String?
   createdAt DateTime @default(now())
   @@index([status, createdAt])
+  @@index([bindingId], map: "WhatsAppInbound_bindingId_idx")
 }
 
 model WhatsAppDraft {
@@ -587,6 +599,7 @@ model WhatsAppDraft {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([userId, status])
+  @@index([serviceId], map: "WhatsAppDraft_serviceId_idx")
 }
 
 model WhatsAppFile {
@@ -673,4 +686,6 @@ model DossierRestriction {
   groupId String
   revokedAt DateTime?
   createdAt DateTime @default(now())
+  @@index([bindingId], map: "DossierRestriction_bindingId_idx")
+  @@index([userId], map: "DossierRestriction_userId_idx")
 }
