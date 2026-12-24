@@ -1,11 +1,11 @@
 import {ownershipPrompt} from '../ownership-review';
 import {notificationDestinations} from './whatsapp-result-route';
-import {recordSignal} from './operations-signals';
+import {recordDeduplicatedSignal,recordSignal} from './operations-signals';
 import {buyerFragment, buyerNameMatch, consolidateBuyerFragments} from '../whatsapp-buyer-fragments';
 import { registrationPacket } from '../whatsapp-registration-packet';
 import {excludedDocument,includedDocument} from '../document-matching';
 import {depositLink} from './whatsapp-deposit-token';
-import {whatsappDeliveryFailure} from '../whatsapp-delivery';
+import {classifyWhatsAppDeliveryError,WHATSAPP_MAX_RETRY_ATTEMPTS,whatsappDeliveryFailure,whatsappQuarantineFailure} from '../whatsapp-delivery';
 import {prepareWhatsAppCorrection} from './whatsapp-correction';
 import {automaticallySubmitWhatsAppDraft} from './whatsapp-automatic';
 import {automaticWhatsAppEnabled} from './workflow';
@@ -780,6 +780,7 @@ export async function processWhatsAppOutbox() {
       const head = progress || await db.whatsAppOutbox.findFirst({ where: { bindingId: item.bindingId, status: 'PENDING' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
       if (!head) return;
       if(head.nextAttemptAt&&head.nextAttemptAt.getTime()>Date.now())return;
+      if(!head.reference.startsWith('siv24-pdf:')&&head.attempts>=WHATSAPP_MAX_RETRY_ATTEMPTS){await db.whatsAppOutbox.updateMany({where:{id:head.id,status:'PENDING'},data:whatsappQuarantineFailure(head.attempts)});return;}
       if (head.reference.startsWith('receipt:')) {
         const reading = await db.whatsAppInbound.count({ where: { bindingId: item.bindingId, status: { in: ['PENDING', 'PROCESSING'] }, OR: ['image', 'document', 'video'].map(type => ({ payload: { path: ['type'], equals: type } })) } });
         if (reading) return;
@@ -807,7 +808,7 @@ export async function processWhatsAppOutbox() {
       try {
         const providerMessageId = await sendWhatsAppText({ expectedDigest, botId: item.binding.botId, id: head.id, phone: item.binding.phone, conversation: item.binding.conversation, groupId: item.binding.groupId, text: head.text, ...(head.documentId ? { documentId: head.documentId, userId: item.binding.userId } : {}) });
         await db.whatsAppOutbox.update({ where: { id: head.id }, data: { status: 'SENT', sentAt: new Date(), providerMessageId, error: null,nextAttemptAt:null } }); sent++;
-      } catch(error) { await db.whatsAppOutbox.update({ where: { id: head.id }, data: strict?{status:'UNKNOWN',nextAttemptAt:null,error:'Résultat incertain, aucune relance automatique.'}:whatsappDeliveryFailure(error,head.attempts+1) }); await recordSignal({kind:'wa_delivery_failed',ref:'binding:'+item.bindingId}); }
+      } catch(error) { const outcome=strict?{status:'UNKNOWN',nextAttemptAt:null,error:'Résultat incertain, aucune relance automatique.'}:whatsappDeliveryFailure(error,head.attempts+1); await db.whatsAppOutbox.update({ where: { id: head.id }, data: outcome }); const {status}=classifyWhatsAppDeliveryError(error); await recordDeduplicatedSignal({kind:'wa_delivery_failed',ref:'outbox:'+head.id,...(status?{status}:{})}); }
     } finally { await db.whatsAppBinding.updateMany({ where: { id: item.bindingId, sendingAt: lease }, data: { sendingAt: null } }); }
   }));
   return { configured: true, sent };

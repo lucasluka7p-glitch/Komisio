@@ -3,6 +3,15 @@ import {signalLabels,type SignalObservation} from '../operations-signals';
 import {db} from './db';
 const DAY=86400000;
 export const retentionDays=30;
+export const DEFAULT_SIGNAL_DEDUPE_WINDOW_MS=DAY;
+const FALLBACK_ANONYMOUS_DEDUPE_WINDOW_MS=5*60*1000;
+
+export type OperationsSignalStore={
+ findFirst:(args:{where:{kind:string;subject:string|null;createdAt:{gte:Date}};orderBy:{createdAt:'desc'};select:{id:true;status:true;elapsedMs:true}})=>Promise<{id:string;status:number|null;elapsedMs:number|null}|null>;
+ update:(args:{where:{id:string};data:{status:number|null;elapsedMs:number|null;createdAt:Date}})=>Promise<unknown>;
+ create:(args:{data:{kind:string;subject:string|null;status:number|null;elapsedMs:number|null;createdAt:Date};select:{id:true}})=>Promise<{id:string}>;
+};
+
 export function signalData(input:SignalObservation,secret=process.env.SESSION_SECRET||''){
  if(!Object.hasOwn(signalLabels,input.kind))return null;
  const number=(v:unknown,min:number,max:number)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max?v:null;
@@ -20,6 +29,51 @@ export async function recordSignal(input:SignalObservation){
  ]);}
  catch{console.warn('Operations signal unavailable.');}finally{clearTimeout(timeout);}
 }
+
+/**
+ * Records an operational signal while deduplicating repeated occurrences of the
+ * same (kind, subject) incident within the deduplication window.
+ */
+export async function recordDeduplicatedSignal(
+ input:SignalObservation,
+ options?:{windowMs?:number;now?:Date;secret?:string;store?:OperationsSignalStore},
+):Promise<{recorded:boolean;deduplicated:boolean;id?:string}>{
+ const data=signalData(input,options?.secret);if(!data)return {recorded:false,deduplicated:false};
+ const now=options?.now??new Date();
+ const requestedWindow=options?.windowMs??DEFAULT_SIGNAL_DEDUPE_WINDOW_MS;
+ const effectiveWindow=data.subject===null?Math.min(requestedWindow,FALLBACK_ANONYMOUS_DEDUPE_WINDOW_MS):requestedWindow;
+ const since=new Date(now.getTime()-Math.max(0,effectiveWindow));
+ const store:OperationsSignalStore=options?.store??db.operationsSignal;
+ let timeout:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const result=await Promise.race([
+   (async()=>{
+    const existing=await store.findFirst({
+     where:{kind:data.kind,subject:data.subject,createdAt:{gte:since}},
+     orderBy:{createdAt:'desc'},
+     select:{id:true,status:true,elapsedMs:true},
+    });
+    if(existing){
+     await store.update({
+      where:{id:existing.id},
+      data:{status:data.status??existing.status,elapsedMs:data.elapsedMs??existing.elapsedMs,createdAt:now},
+     });
+     console.info(JSON.stringify({event:'komisio_operations_signal',kind:data.kind,status:data.status,deduplicated:true}));
+     return {recorded:true,deduplicated:true,id:existing.id};
+    }
+    const created=await store.create({data:{...data,createdAt:now},select:{id:true}});
+    console.info(JSON.stringify({event:'komisio_operations_signal',kind:data.kind,status:data.status,deduplicated:false}));
+    return {recorded:true,deduplicated:false,id:created.id};
+   })(),
+   new Promise<{recorded:boolean;deduplicated:boolean}>(resolve=>{timeout=setTimeout(()=>resolve({recorded:false,deduplicated:false}),300);}),
+  ]);
+  return result;
+ }catch{
+  console.warn('Operations signal unavailable.');
+  return {recorded:false,deduplicated:false};
+ }finally{clearTimeout(timeout);}
+}
+
 let nextPrune=0;
 export async function pruneSignals(now=new Date()){
  if(Date.now()<nextPrune)return;
