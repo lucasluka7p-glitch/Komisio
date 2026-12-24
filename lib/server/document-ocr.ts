@@ -9,6 +9,7 @@ import { visionAvailable, readVisionImage, VisionReadError } from './vision-ocr'
 import {checkOcrPreprocessing,measureTilt,prepareOcrImage} from './ocr-image';
 import {measureMemoryOperation} from './memory-telemetry';
 import { visionTextLayout, type VisionLine } from '../vision-layout';
+import { applyVisionAiFallback } from './vision-ai-fallback';
 
 const MAX_PIXELS = 20_000_000;
 const MAX_SIDE = 7000;
@@ -166,8 +167,8 @@ export function restorePrintedSpaces(value: string, text: string): string | null
   return result === source ? null : result;
 }
 export type OcrDocument = DocumentExtraction & { page: number };
-export type OcrResult = DocumentExtraction & { engine: 'tesseract-local' | 'hybrid-local'; pagesProcessed: number; documents: OcrDocument[]; completed: boolean };
-export async function extractDocument(bytes: Uint8Array, mimeType: string, _filename?: string, options: { role?: DocumentRole; identityRole?: DocumentRole;fieldsComplete?:boolean;localOnly?:boolean } = {}): Promise<OcrResult> {
+export type OcrResult = DocumentExtraction & { engine: 'tesseract-local' | 'hybrid-local' | 'vision-ai-fallback'; pagesProcessed: number; documents: OcrDocument[]; completed: boolean };
+export async function extractDocument(bytes: Uint8Array, mimeType: string, _filename?: string, options: { role?: DocumentRole; identityRole?: DocumentRole; fieldsComplete?: boolean; localOnly?: boolean; draftId?: string | null; draftVisionAiCalls?: number; sourceFieldKey?: string | null } = {}): Promise<OcrResult> {
   if (!bytes.byteLength || bytes.byteLength > MAX_FILE_BYTES) throw new HttpError(413, 'Pièce vide ou trop volumineuse : maximum 10 Mo.');
   const actualMime = fileMime(bytes);
   if (!actualMime || actualMime !== mimeType || !['image/jpeg', 'image/png', 'application/pdf'].includes(actualMime)) throw new HttpError(400, 'Lecture automatique : formats acceptés PDF, JPEG et PNG valides.');
@@ -431,7 +432,32 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
       return { ...d, fields, conflicts: d.conflicts?.filter(key => key !== 'holderAddress') };
     }) : documents;
     const merged = mergeDocumentExtractions(selected);
-    return { ...merged, warnings: [...new Set([...merged.warnings, ...warnings])], engine: visionUsed ? 'hybrid-local' : 'tesseract-local', pagesProcessed, documents, completed: !interrupted };
+    const localCombined = { ...merged, warnings: [...new Set([...merged.warnings, ...warnings])], completed: !interrupted };
+    const visionFallback = await applyVisionAiFallback({
+      bytes,
+      mimeType: actualMime,
+      localResult: localCombined,
+      role: options.role,
+      identityRole: options.identityRole,
+      draftId: options.draftId,
+      draftVisionAiCalls: options.draftVisionAiCalls,
+      sourceFieldKey: options.sourceFieldKey,
+      localOnly: options.localOnly,
+    });
+    const finalExtraction = visionFallback.used ? visionFallback.extraction : localCombined;
+    const finalDocuments: OcrDocument[] = visionFallback.used
+      ? (documents.length
+          ? documents.map((doc, idx) => (idx === 0 ? { ...doc, ...finalExtraction } : doc))
+          : [{ ...finalExtraction, page: 1 }])
+      : documents;
+    return {
+      ...finalExtraction,
+      warnings: [...new Set([...finalExtraction.warnings, ...warnings])],
+      engine: visionFallback.used ? 'vision-ai-fallback' : visionUsed ? 'hybrid-local' : 'tesseract-local',
+      pagesProcessed,
+      documents: finalDocuments,
+      completed: !interrupted || visionFallback.used,
+    };
   } finally { await rm(directory, { recursive: true, force: true }); }
     },
     { extractResultMeta: (res) => ({ engine: res.engine, pagesProcessed: res.pagesProcessed, completed: res.completed }) },

@@ -24,15 +24,16 @@ export async function analyzeWhatsAppFile(draftId: string | null, service: Servi
   const context = ocrContext(service, hint), digest = createHash('sha256').update(bytes).digest('hex');
   const cached = draftId && await db.whatsAppFile.findFirst({ where: { draftId, fieldKey:{not:excludedDocument.key}, ocrStatus: { in: ['DONE', 'MANUAL_REQUIRED'] }, AND: [{ extraction: { path: ['completed'], equals: true } }, { extraction: { path: ['version'], equals: OCR_VERSION } }, { extraction: { path: ['digest'], equals: digest } }, { extraction: { path: ['context'], equals: context.key } }, ...(run ? [{ extraction: { path: ['run'], equals: run } }] : [])] } });
   if (cached) return { fieldKey: cached.fieldKey, detectedKeys: cached.detectedKeys, fields: ((cached.extraction as Prisma.JsonObject).fields || {}) as Record<string, string>, conflicts: ((cached.extraction as Prisma.JsonObject).conflicts || []) as string[], warnings: cached.warnings as string[], ocrStatus: cached.ocrStatus, extraction: cached.extraction as Prisma.InputJsonObject };
-  let fields: Record<string, string> = {}, fieldConfidence:Record<string,number>={}, conflicts: string[] = [], providerFields:Record<string,string>={},providerConflicts:string[]=[],providerConfidence:Record<string,number>={},warnings: string[] = [], documents: OcrDocument[] = [], ocrStatus = 'DONE', completed = false;
+  let fields: Record<string, string> = {}, fieldConfidence:Record<string,number>={}, conflicts: string[] = [], providerFields:Record<string,string>={},providerConflicts:string[]=[],providerConfidence:Record<string,number>={},warnings: string[] = [], documents: OcrDocument[] = [], ocrStatus = 'DONE', completed = false, visionAiFallbackUsed = false;
   if (mimeType.startsWith('video/')) { ocrStatus = 'NOT_APPLICABLE'; warnings = ['Vidéo conservée, sans lecture de texte.']; }
   else {
     try {
-      const current=draftId?await db.whatsAppDraft.findUnique({where:{id:draftId},select:{fields:true,files:{select:{fieldKey:true,detectedKeys:true,mimeType:true}}}}):null;
+      const current=draftId?await db.whatsAppDraft.findUnique({where:{id:draftId},select:{fields:true,files:{select:{fieldKey:true,detectedKeys:true,mimeType:true,extraction:true}}}}):null;
       const values=(current?.fields||{}) as Record<string,string>;
       const fieldsComplete=!!current&&z.array(fieldDefinition).parse(service.fields).every(field=>!field.required||!!values[field.key]?.trim())&&context.definitions.every(def=>!def.required||current.files.some(file=>documentMatches(def,file)));
-      const result = await extractDocument(bytes, mimeType, fileName, {...context,fieldsComplete,localOnly});
-      completed = result.completed;
+      const draftVisionAiCalls=(current?.files||[]).filter(file=>Boolean((file.extraction as Prisma.JsonObject|null)?.visionAiFallbackUsed)).length;
+      const result = await extractDocument(bytes, mimeType, fileName, {...context,fieldsComplete,localOnly,draftId,draftVisionAiCalls,sourceFieldKey:hint??null});
+      completed = result.completed; visionAiFallbackUsed = result.engine === 'vision-ai-fallback';
       console.info(JSON.stringify({ event: 'document_ocr', engine: result.engine, pages: result.pagesProcessed, fields: Object.keys(result.fields).length, confidence: result.confidence,durationMs:Date.now()-started }));
       fields = result.fields; conflicts = result.conflicts || []; warnings = result.warnings; documents = result.documents;
       fieldConfidence=result.fieldConfidence;
@@ -70,7 +71,7 @@ export async function analyzeWhatsAppFile(draftId: string | null, service: Servi
        page.providerConflicts?.includes('saleBuyerFullName'))return [];
     return [{registration:f.registration,vin:f.vin,buyerFirstName:f.buyerFirstName||'',buyerLastName:f.buyerLastName||'',buyerBirthDate:f.buyerBirthDate||'',fullName:p?.saleBuyerFullName||''}];
   });
-  const extraction: Prisma.InputJsonObject = { version: OCR_VERSION, completed, run: run || 'intake', context: context.key, digest, ...(purchaseEvidence.length?{purchaseEvidence}:{}), ...(saleIdentityEvidence.length?{saleIdentityEvidence}:{}), fields: safeFields, fieldConfidence:Object.fromEntries([...Object.keys(safeFields),...safeConflicts].map(key=>[key,fieldConfidence[key]||0])), conflicts: safeConflicts, documents: documents.map(d => ({ type: d.documentType, page: d.page })), ...(Object.keys(safeProviderFields).length||safeProviderConflicts.length?{providerFields:safeProviderFields,providerConflicts:safeProviderConflicts,providerConfidence:Object.fromEntries([...Object.keys(safeProviderFields),...safeProviderConflicts].map(key=>[key,providerConfidence[key]||0]))}:{}) };
+  const extraction: Prisma.InputJsonObject = { version: OCR_VERSION, completed, ...(visionAiFallbackUsed ? { visionAiFallbackUsed: true } : {}), run: run || 'intake', context: context.key, digest, ...(purchaseEvidence.length?{purchaseEvidence}:{}), ...(saleIdentityEvidence.length?{saleIdentityEvidence}:{}), fields: safeFields, fieldConfidence:Object.fromEntries([...Object.keys(safeFields),...safeConflicts].map(key=>[key,fieldConfidence[key]||0])), conflicts: safeConflicts, documents: documents.map(d => ({ type: d.documentType, page: d.page })), ...(Object.keys(safeProviderFields).length||safeProviderConflicts.length?{providerFields:safeProviderFields,providerConflicts:safeProviderConflicts,providerConfidence:Object.fromEntries([...Object.keys(safeProviderFields),...safeProviderConflicts].map(key=>[key,providerConfidence[key]||0]))}:{}) };
   if(!mimeType.startsWith('video/')&&(ocrStatus==='MANUAL_REQUIRED'||!completed))
     await recordSignal({kind:ocrStatus==='MANUAL_REQUIRED'?'ocr_manual':'ocr_partial',ref:draftId?'draft:'+draftId:undefined,elapsedMs:Date.now()-started});
   return { fieldKey, detectedKeys, fields: safeFields, conflicts: safeConflicts, warnings, ocrStatus, extraction };
