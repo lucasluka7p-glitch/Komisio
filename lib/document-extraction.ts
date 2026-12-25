@@ -2,6 +2,7 @@ import { splitLabelledText, textDate } from './labelled-text';
 import { mrzIdentities } from './document-mrz';
 import { registrationOpticalZones } from './registration-mrz';
 import { registrationNumber } from './vehicle-identifiers';
+import { classifyPersonType } from './person-type';
 /** Only document labels and checked optical zones become reviewable suggestions. */
 export type DocumentRole = 'registration' | 'buyer_identity' | 'holder_identity' | 'requester_identity' | 'unknown';
 export type DocumentType = 'provisional_registration' | 'registration' | 'registration_request' | 'purchase_declaration' | 'vehicle_record' | 'identity' | 'sale' | 'address' | 'unknown';
@@ -14,7 +15,7 @@ export type DocumentExtraction = {
   providerConfidence?: Record<string, number>;
 };
 const providerExistingFieldKeys = ['registration', 'vin', 'formulaNumber', 'holderIdentity', 'holderAddress', 'fiscalPower', 'firstRegistration', 'buyerLastName', 'buyerFirstName', 'buyerBirthDate', 'buyerBirthPlace', 'deliveryAddress', 'lastName', 'firstName', 'birthDate'] as const;
-export const providerOcrFieldKeys = ['cpiOrderNumber','saleBuyerFullName','purchaseProfessionalName','purchaseProfessionalSiret','purchaseRegistration','purchaseVin','recordedBuyerLastName','recordedBuyerFirstName','recordedBuyerPersonType','recordedRegistration',...providerExistingFieldKeys, 'buyerPersonType', 'buyerSex', 'buyerBirthDepartment', 'buyerBirthCountry', 'holderSex', 'holderBirthPlace', 'holderBirthDepartment', 'holderBirthCountry', 'certificateIssueDate', 'holderPersonType', 'oldCoHolderCount', 'marque', 'nomCommercial', 'tvv', 'categorieCe', 'genreNational', 'energie', 'carrosserieCe', 'carrosserieNational', 'cylindree', 'puissanceNette', 'ptTechnique', 'ptac', 'ptra', 'ptEnService', 'ptav', 'placesAssises', 'placesDebout', 'numeroReception', 'niveauSonore', 'vitesseMoteur', 'co2'] as const;
+export const providerOcrFieldKeys = ['cpiOrderNumber','saleBuyerFullName','purchaseProfessionalName','purchaseProfessionalSiret','purchaseRegistration','purchaseVin','recordedBuyerLastName','recordedBuyerFirstName','recordedBuyerPersonType','recordedRegistration',...providerExistingFieldKeys, 'buyerPersonType', 'buyerSex', 'buyerBirthDepartment', 'buyerBirthCountry', 'holderSex', 'holderBirthPlace', 'holderBirthDepartment', 'holderBirthCountry', 'certificateIssueDate', 'holderPersonType', 'holderSiret', 'oldCoHolderCount', 'marque', 'nomCommercial', 'tvv', 'categorieCe', 'genreNational', 'energie', 'carrosserieCe', 'carrosserieNational', 'cylindree', 'puissanceNette', 'ptTechnique', 'ptac', 'ptra', 'ptEnService', 'ptav', 'placesAssises', 'placesDebout', 'numeroReception', 'niveauSonore', 'vitesseMoteur', 'co2'] as const;
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toUpperCase();
 const tidy = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 const labelLike = /^(?:(?:[A-Z]\.?\d[A-Z]?|[A-LN-Z])[\s.:|)]|NOM\b|PRENOMS?\b|DATE\b|LIEU\b|ADRESSE\b|SEXE\b|TAILLE\b|NATIONALITE\b|SIGNATURE\b|NUMERO\b|N[°O]\b|CODE POSTAL\b|COMMUNE\b|CARTE\b|AUTORITE\b|VALIDIT|NE[ (]|DELIVR)/;
@@ -122,6 +123,15 @@ const departmentCode = (value: string) => {
   const code = normalize(tidy(value));
   return /^(?:0[1-9]|[1-9]\d|2[AB]|9\d{2})$/.test(code) ? code : null;
 };
+/** SIRET (14 chiffres) ou SIREN (9 chiffres) imprimé après son libellé sur un tampon de carte grise. */
+function holderStampIdentifier(text: string): string | null {
+  const upper = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  const siret = /\bSIRET\s*(?:N[°O]?\s*)?[:.=]?\s*(\d{3}\s?\d{3}\s?\d{3}\s?\d{5})\b/.exec(upper);
+  if (siret) return siret[1].replace(/\s/g, '');
+  const siren = /\bSIREN\s*(?:N[°O]?\s*)?[:.=]?\s*(\d{3}\s?\d{3}\s?\d{3})\b(?!\s?\d{5}\b)/.exec(upper);
+  if (siren) return siren[1].replace(/\s/g, '');
+  return null;
+}
 export function extractDocumentFields(text: string, role: DocumentRole = 'unknown', engineConfidence = 75): DocumentExtraction {
   let lines = linesOf(text);
   // Preserve complete explicit supplier labels before the ordinary loose-label
@@ -311,19 +321,24 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
     });
     put('holderIdentity', collapsedHolders);
     if (!providerFields.holderPersonType && !providerConflicts.includes('holderPersonType') && fields.holderIdentity && confidence >= 65) {
-      const normHolder = normalize(fields.holderIdentity);
-      const company = /\b(?:SASU|SAS|SARL|EURL|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS)\b/.test(normHolder);
-      const commercial = /\b(?:SA|GARAGE|AUTO|AUTOMOBILES|AUTOS|MOTORS|CAR|CARS|LOCATION|LEASING|CREDIPAR|DIAC|RCI|ARVAL|ALD|LEASEPLAN|FINANCE|GROUPE|HOLDING|TRANSPORT|TRANSPORTS|SERVICES|MOBILITY|RENT|FLEET|COMMERCE|NEGOCE|DISTRIBUTION|AGENCE|CABINET|COMPAGNIE|ENTREPRISE|IMPORT|EXPORT)\b/.test(normHolder);
       const printed = lines.findIndex(line => /^(?:\(\s*)?C\s*[., ]?\s*1(?:\s*\))?\s*[.:|=-]?/.test(normalize(line)));
       const firstRow=printed>=0?lines[printed].replace(/^(?:\(\s*)?C\s*[., ]?\s*1(?:\s*\))?\s*[.:|=-]?\s*/i,''):'';
       const rows=firstRow?[firstRow,lines[printed+1]||'']:[lines[printed+1]||'',lines[printed+2]||''];
       const twoNameRows = printed >= 0 && rows.every(row=>!!personalName(row)) && rows.join(' ')===fields.holderIdentity;
-      const words = fields.holderIdentity.split(/\s+/).filter(Boolean);
-      const singleLinePerson = !commercial && !/\d|[&/]/.test(fields.holderIdentity) && words.length >= 2 && words.length <= 5 && words.every(w => /^[\p{L}][\p{L}'’-]*$/u.test(w));
-      if (company || holderCivilityFound || twoNameRows || singleLinePerson) {
-        providerFields.holderPersonType = company ? 'MORALE' : 'PHYSIQUE';
-        providerConfidence.holderPersonType = company ? confidence : Math.max(75, Math.min(confidence, 90));
+      // Tampon commercial / SIRET / SIREN / RCS / CEDEX / BP sur la carte grise = signal personne morale.
+      const stampSiret = holderStampIdentifier(text);
+      let personType = classifyPersonType(fields.holderIdentity, { documentText: text, civilityFound: holderCivilityFound, siret: stampSiret });
+      // Nom et prénom imprimés sur deux lignes sous C.1 : personne physique, sauf signal d'entreprise.
+      if (!personType && twoNameRows && !holderCivilityFound) personType = 'PHYSIQUE';
+      if (personType) {
+        providerFields.holderPersonType = personType;
+        // Heuristique : confiance plafonnée à 85 (< 90) pour qu'un MORALE explicite de Gemini puisse la corriger.
+        providerConfidence.holderPersonType = personType === 'MORALE' ? confidence : Math.max(75, Math.min(confidence, 85));
         warnings.push('Type de l’ancien titulaire proposé depuis C.1 : à vérifier dans le récapitulatif.');
+      }
+      if (stampSiret && personType !== 'PHYSIQUE' && !providerFields.holderSiret) {
+        providerFields.holderSiret = stampSiret;
+        providerConfidence.holderSiret = confidence;
       }
     }
     // A town alone is not the holder's address: its street was missed.

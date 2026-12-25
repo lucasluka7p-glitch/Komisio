@@ -1,3 +1,4 @@
+import {resolveStrictSiretFields,sirenResolutionMessage} from './siren-resolution';
 import {correctedFields} from './funded-correction';
 import {correctionSource} from './correction-policy';
 import {automaticResultDestination} from '../whatsapp-result-route';
@@ -173,21 +174,29 @@ export async function createOrder(
     if(!channel&&input.resultBindingId&&!webRoute)throw new HttpError(409,'La conversation WhatsApp sélectionnée n’est plus disponible.');
     const resultRoute=whatsappBinding??correctionRoute??webRoute;
     let siteProvider=null;
+    let resolvedSiteAnswers:Record<string,string>|undefined;
     if(!channel&&siteAnswers){
+      let answers=siteAnswers;
+      resolvedSiteAnswers=answers;
       const settings=await tx.workflowSettings.findUnique({where:{id:'platform'}});
       if(settings?.processingDestination!=='PRESIDENTSIV')throw new HttpError(409,'Le formulaire a changé. Actualisez la page.');
-      siteProvider=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.name,customerName:'',fields:{}},siteAnswers);
+      {
+        const resolved=await resolveStrictSiretFields(answers);
+        if(resolved.failures.length){const failure=resolved.failures[0];throw new HttpError(400,sirenResolutionMessage(failure.key,failure.reason));}
+        if(resolved.changed.length)answers={...answers,...resolved.values};resolvedSiteAnswers=answers;
+      }
+      siteProvider=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.name,customerName:'',fields:{}},answers);
       if(siteProvider.unsupportedReason||(!siteProvider.demarcheType&&!siteProvider.manualReview)||siteProvider.issues.length||siteProvider.missing.length)
         throw new HttpError(400,siteProvider.unsupportedReason||siteProvider.issues[0]||'Des informations du dossier restent à compléter.');
       const visible=new Set(siteProvider.fields.map(field=>field.key));
-      if(Object.keys(siteAnswers).some(key=>!visible.has(key)))throw new HttpError(400,'Une réponse ne correspond plus à la démarche.');
+      if(Object.keys(answers).some(key=>!visible.has(key)))throw new HttpError(400,'Une réponse ne correspond plus à la démarche.');
       const allowed=new Set(z.array(fieldDefinition).parse(service.fields).map(field=>field.key));
       const values:Record<string,string>={};
       for(const field of siteProvider.fields){
         const key=providerCanonicalKey(field.key)||field.key;
         if(allowed.has(key)&&field.value&&!values[key])values[key]=field.value;
       }
-      const address=['adresseLigne1','adresseCodePostal','adresseVille','adresseCommune'].map(k=>siteAnswers[k]).filter(Boolean).join(' ');
+      const address=['adresseLigne1','adresseCodePostal','adresseVille','adresseCommune'].map(k=>answers[k]).filter(Boolean).join(' ');
       if(address)for(const key of ['deliveryAddress','holderAddress'])if(allowed.has(key))values[key]=address;
       input={...input,fields:values,customerName:providerCustomerName(siteProvider,1).replace(/^Dossier 1$/,'Dossier en ligne'),customerEmail:undefined};
     }
@@ -268,7 +277,7 @@ export async function createOrder(
         formSnapshot: {
           resultBindingId:resultRoute?.id??null,
           resultGroup:resultRoute?.groupId?{botId:resultRoute.botId,groupId:resultRoute.groupId}:null,
-          ...(siteProvider?{siteAnswers}:{}),
+          ...(siteProvider?{siteAnswers:resolvedSiteAnswers??siteAnswers}:{}),
           fields: service.fields,
           requiredDocuments: service.requiredDocuments,
         },
