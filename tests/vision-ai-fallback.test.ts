@@ -437,7 +437,7 @@ test("vision-ai-fallback: vertex-eu signs RS256 JWT, exchanges OAuth token, call
   assert.equal(calledUrls[0], "https://oauth2.googleapis.com/token");
   assert.equal(
     calledUrls[1],
-    "https://europe-west9-aiplatform.googleapis.com/v1/projects/komisio-eu-project/locations/europe-west9/publishers/google/models/gemini-2.5-flash:generateContent",
+    "https://europe-west9-aiplatform.googleapis.com/v1/projects/komisio-eu-project/locations/europe-west9/publishers/google/models/gemini-3.5-flash-lite:generateContent",
   );
   assert.equal(authHeader, "Bearer ya29.synthetic-eu-token");
   assert.equal(vertexRes.extraction.fields.registration, "GH-321-JK");

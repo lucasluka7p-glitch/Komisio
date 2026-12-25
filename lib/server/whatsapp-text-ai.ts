@@ -1,3 +1,4 @@
+import { geminiGenerationConfig } from "./gemini-generation-config";
 import { createSign } from "node:crypto";
 import { comparableText, textDate } from "../labelled-text";
 import { registrationNumber } from "../vehicle-identifiers";
@@ -12,7 +13,7 @@ import { coHolderTextSignal } from "../whatsapp-cotitulaire";
  * Journal structuré « whatsapp_text_ai_fallback » sans aucune donnée personnelle.
  */
 
-export const TEXT_AI_DEFAULT_MODEL = "gemini-2.5-flash";
+export const TEXT_AI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const TEXT_AI_DEFAULT_TIMEOUT_MS = 12_000;
 export const TEXT_AI_DEFAULT_MAX_CALLS_PER_DRAFT = 6;
 const EU_LOCATION_PATTERN = /^europe-[a-z0-9-]+$/i;
@@ -438,7 +439,7 @@ export async function extractWhatsAppTextWithAi(options: TextAiOptions): Promise
   try {
     const body = {
       contents: [{ role: "user", parts: [{ text: buildPrompt(options.text.trim(), options.serviceId) }] }],
-      generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: responseSchema() },
+      generationConfig: geminiGenerationConfig(config.model, { responseMimeType: "application/json", responseSchema: responseSchema() }),
     };
     const headers: Record<string, string> = { "content-type": "application/json" };
     let url: string;

@@ -1,3 +1,4 @@
+import {resolveStrictSiretFields,sirenResolutionMessage,blockingSourceSirenFailures,resolvedSirenUpdateWhere,persistResolvedSirenFields} from './siren-resolution';
 import {recordSignal} from './operations-signals';
 import {accountingCustomerRequiredAlert,assessCachedProviderBilling,assessLiveProviderBilling,selectProviderBilling,rejectedBeforeCreation} from '../provider-billing';
 import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmissionMessage,registrationOcrGuard} from '../siv24-guardrails';
@@ -149,6 +150,11 @@ export async function pausePresidentSiv(expectedVersion:number,actorId:string){
  await serializable(async tx=>{const connection=await tx.presidentSivConnection.findUnique({where:{id:connectionId}});if(!connection||connection.version!==expectedVersion)throw new HttpError(409,'Les réglages ont changé. Actualisez la page.');await tx.presidentSivConnection.update({where:{id:connectionId},data:{enabled:false,version:{increment:1}}});await tx.auditLog.create({data:{actorId,action:'PRESIDENTSIV_PAUSE',targetId:connectionId,details:{paused:true}}});});
 }
 export async function savePresidentSivFields(submissionId:string,values:Record<string,string>,expectedVersion:number,actorId:string){
+ {
+  const resolved=await resolveStrictSiretFields(values);
+  if(resolved.failures.length)throw new HttpError(400,sirenResolutionMessage('SIRET',resolved.failures[0].reason));
+  if(resolved.changed.length)values={...values,...resolved.values};
+ }
  await serializable(async tx=>{
   const row=await tx.presidentSivSubmission.findUnique({where:{id:submissionId},include:{order:{select:orderSelection}}});if(!row)throw new HttpError(404,'Transmission introuvable.');
   if(row.version!==expectedVersion)throw new HttpError(409,'Le dossier a changé. Actualisez la page.');
@@ -282,7 +288,24 @@ export async function processPresidentSivOutbox(){
    if(claim.row)await db.presidentSivSubmission.updateMany({where:{id:claim.row.id,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{status:connectionState.status==='WAITING_AUTH'?'WAITING_AUTH':'PENDING',error:connectionState.lastError,version:{increment:1}}});
    return {configured:true,submitted:0,waitingForConnection:true};
   }
-  const row=claim.row;if(!row)return {configured:true,submitted:0};
+  let row=claim.row;if(!row)return {configured:true,submitted:0};
+  {
+   // Dernier filet avant l'envoi SIV24 : un SIREN à 9 chiffres sur un champ SIRET strict devient le SIRET 14 chiffres du siège.
+   const overridesNow=record(row.overrides),sourceNow=record(row.sourceFields);
+   const [ro,rs]=await Promise.all([resolveStrictSiretFields(overridesNow),resolveStrictSiretFields(sourceNow)]);
+   if(ro.changed.length||rs.changed.length){
+    // Verrouillage optimiste : ne jamais écraser une modification concurrente (admin) survenue pendant la recherche SIREN.
+    const saved=await persistResolvedSirenFields(args=>db.presidentSivSubmission.updateMany(args as Parameters<typeof db.presidentSivSubmission.updateMany>[0]),row,{...(ro.changed.length?{overrides:ro.values}:{}),...(rs.changed.length?{sourceFields:rs.values}:{})});
+    if(!saved)return {configured:true,submitted:0};
+    row={...row,version:row.version+1,...(ro.changed.length?{overrides:ro.values}:{}),...(rs.changed.length?{sourceFields:rs.values}:{})};
+   }
+   const effectiveOverrides=ro.changed.length?ro.values:overridesNow;
+   const failure=[...ro.failures,...blockingSourceSirenFailures(rs.failures,effectiveOverrides,row.demarcheType)][0];
+   if(failure){
+    await db.presidentSivSubmission.updateMany({where:resolvedSirenUpdateWhere(row.id,row.version),data:{status:'NEEDS_REVIEW',error:sirenResolutionMessage('SIRET',failure.reason),version:{increment:1}}});
+    return {configured:true,submitted:0,needsReview:true};
+   }
+  }
   const value=prepared(row,row.order);
   if(!['PROCESSING','ACTION_REQUIRED'].includes(row.order.status)){await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{status:'CANCELLED',error:'Dossier clôturé avant sa transmission.',version:{increment:1}}});return {configured:true,submitted:0};}
   if(!value.demarcheType||value.missing.length||value.issues.length||value.unsupportedReason){await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']}},data:{...preparedData(value),status:'NEEDS_REVIEW',error:value.manualReview||value.unsupportedReason||null,version:{increment:1}}});await recordSignal({kind:'provider_review',ref:'order:'+row.orderId});return {configured:true,submitted:0,needsReview:true};}

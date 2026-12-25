@@ -1,4 +1,5 @@
 import { frenchBirthDistrict } from './paris-arrondissement';
+import { classifyPersonType } from './person-type';
 /** Suggestions from explicit dossier facts. Never derive civilité from a name,
  * birthplace from delivery, or a future co-owner choice from an old certificate. */
 const plainName = (value: string) => /^[\p{L}][\p{L}\s'’-]{0,100}$/u.test(value.trim());
@@ -33,16 +34,8 @@ export function splitPostalTown(value: string) {
   return {ville:ville.toUpperCase(),codePostal:match[1] || match[4]};
 }
 function inferHolderPersonType(identity: string, siret?: string): 'PHYSIQUE' | 'MORALE' | null {
-  if (siret?.trim()) return 'MORALE';
-  const clean = identity.trim();
-  if (!clean) return null;
-  const upper = normal(clean);
-  if (/\b(?:SASU|SAS|SARL|EURL|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS)\b/.test(upper)) return 'MORALE';
-  if (/^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME)\s+/i.test(clean)) return 'PHYSIQUE';
-  if (/\d|[&/]/.test(clean) || /\b(?:SASU|SAS|SARL|EURL|SA|SCI|SNC|SELARL|SOCIETE|ASSOCIATION|ETS|ETABLISSEMENTS|GARAGE|AUTO|AUTOMOBILES|AUTOS|MOTORS|CAR|CARS|LOCATION|LEASING|CREDIPAR|DIAC|RCI|ARVAL|ALD|LEASEPLAN|FINANCE|GROUPE|HOLDING|TRANSPORT|TRANSPORTS|SERVICES|MOBILITY|RENT|FLEET|COMMERCE|NEGOCE|DISTRIBUTION|AGENCE|CABINET|COMPAGNIE|ENTREPRISE|IMPORT|EXPORT)\b/.test(upper)) return null;
-  const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length >= 2 && words.length <= 5 && words.every(w => /^[\p{L}][\p{L}'’-]*$/u.test(w))) return 'PHYSIQUE';
-  return null;
+  // Même règle que l'OCR : jamais de PHYSIQUE forcé sur un nom de 3 mots ou plus sans civilité ni prénom reconnu.
+  return classifyPersonType(identity, { siret });
 }
 export function suggestProviderValues(values: Record<string,string>, contract: string): string[] {
   const issues: string[] = [];

@@ -14,6 +14,7 @@ import {whatsappAssistance} from '../whatsapp-guide';
 import {feedbackState,isProviderFailure} from '../provider-feedback';
 import {clearBuyerFields,clearBuyerAnswers,differentBuyer,buyerKeys,matchesSaleBuyerFullName} from '../buyer-evidence';
 import {normalizePacketAddress} from './packet-address';
+import {resolveStrictSiretFields,sirenResolutionMessage,STRICT_SIRET_KEYS,normalizeCompanyIdentifier} from './siren-resolution';
 import {enrichWhatsAppVehicle} from './provider-lookup';
 import { Prisma, type WhatsAppBinding, type WhatsAppInbound } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -292,6 +293,11 @@ async function applyDeterministicIntakeMessage(draftId:string,userId:string,text
       let value=clear?'':field.type==='date'?textDate(text):providerReplyValue(field,text);
       if(!clear&&!value)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,providerFieldPrompt(field)));
       if(value&&/lieunaissancedepartement$/i.test(key))value=await departmentFromInput(value)||value;
+      if(value&&(STRICT_SIRET_KEYS as readonly string[]).includes(key)&&/^\d{9}$/.test(normalizeCompanyIdentifier(value))){
+        const resolved=await resolveStrictSiretFields({[key]:value});
+        if(resolved.failures.length)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,sirenResolutionMessage(field.label,resolved.failures[0].reason)));
+        value=resolved.values[key];
+      }
       const updated={...view.provider.resolvedOverrides,[key]:value!};
       const checked=preparePresidentSiv({...draft,fields:view.provider.sourceFields},updated);
       const invalid=checked.issues.find(issue=>issue.startsWith(field.label+' :'));
@@ -352,6 +358,11 @@ async function applyDeterministicIntakeMessage(draftId:string,userId:string,text
     const source=parsed.replaceBuyer?clearBuyerFields(view.provider.sourceFields):view.provider.sourceFields,answers=parsed.replaceBuyer?clearBuyerAnswers(view.provider.resolvedOverrides):view.provider.resolvedOverrides;
     const values=parseProviderMessage(draft,source,answers,normalisedReply,parsed.fields,supplierPending,allowPromptedValue);
     for(const key of ['lieuNaissanceDepartement','cotiLieuNaissanceDepartement'])if(values[key])values[key]=await departmentFromInput(values[key])||values[key];
+    {
+      const resolved=await resolveStrictSiretFields(values);
+      if(resolved.failures.length){const failure=resolved.failures[0];const label=view.provider.fields.find(f=>f.key===failure.key)?.label||'SIRET';throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,'❌ '+sirenResolutionMessage(label,failure.reason)+'\nVérifiez cette information ; elle n’a pas été enregistrée.'));}
+      Object.assign(values,resolved.values);
+    }
     const checked=preparePresidentSiv({...draft,fields:{...source,...parsed.fields}},{...answers,...values});
     const affected=checked.fields.filter(f=>Object.hasOwn(values,f.key));
     const invalid=checked.issues.find(issue=>affected.some(f=>issue.startsWith(f.label+' :')));
@@ -825,6 +836,13 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
           );
         }
         if (value && /lieunaissancedepartement$/i.test(supplierKey)) value = (await departmentFromInput(value)) || value;
+        if (value && (STRICT_SIRET_KEYS as readonly string[]).includes(supplierKey) && /^\d{9}$/.test(normalizeCompanyIdentifier(value))) {
+          const resolved = await resolveStrictSiretFields({ [supplierKey]: value });
+          if (resolved.failures.length) {
+            throw new HttpError(400, await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, sirenResolutionMessage(supplierField.label, resolved.failures[0].reason)));
+          }
+          value = resolved.values[supplierKey];
+        }
         const updated = { ...view.provider.resolvedOverrides, [supplierKey]: value! };
         const checked = preparePresidentSiv({ ...view.draft, fields: view.provider.sourceFields }, updated);
         const invalid = checked.issues.find((issue) => issue.startsWith(supplierField.label + ' :'));

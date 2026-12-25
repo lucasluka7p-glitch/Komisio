@@ -1,3 +1,4 @@
+import {resolveStrictSiretFields} from './siren-resolution';
 import {registrationOcrGuard} from '../siv24-guardrails';
 import {saleGivenNames} from '../sale-given-names';
 import {purchaseProfessional} from '../purchase-declaration';
@@ -120,6 +121,11 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
    },files);
    if(names)resolvedOverrides.prenoms=names;
  }
+ // SIREN (9 chiffres) issu d'un document ou d'une ancienne réponse : SIRET 14 chiffres du siège pour les champs SIV24 stricts.
+ const resolvedSource=await resolveStrictSiretFields(values);
+ if(resolvedSource.changed.length)Object.assign(values,resolvedSource.values);
+ const resolvedAnswers=await resolveStrictSiretFields(resolvedOverrides);
+ if(resolvedAnswers.changed.length)Object.assign(resolvedOverrides,resolvedAnswers.values);
  let prepared=preparePresidentSiv({...draft,serviceName:service?.name,fields:values},resolvedOverrides);
  // Cotitulaire : « sans cotitulaire » par défaut, sauf indice ou doute réel (documents, réponses, messages).
  const coHolderDefault=defaultCoHolderValue(prepared.fields,{files,values,answers:saved,ocrState:draft.ocrState});

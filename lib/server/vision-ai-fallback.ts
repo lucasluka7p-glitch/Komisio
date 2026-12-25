@@ -1,12 +1,14 @@
+import { geminiGenerationConfig } from "./gemini-generation-config";
 import { createSign } from "node:crypto";
 import type { DocumentExtraction, DocumentRole, DocumentType } from "../document-extraction";
 import { isSupportingDocumentSource } from "../document-prefill";
 import { textDate } from "../labelled-text";
 import { frenchBirthDistrict } from "../paris-arrondissement";
 import { registrationNumber } from "../vehicle-identifiers";
+import { classifyPersonType, hasMoraleNameSignal } from "../person-type";
 
 export const VISION_AI_MAX_CONFIDENCE = 88;
-export const VISION_AI_DEFAULT_MODEL = "gemini-2.5-flash";
+export const VISION_AI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const VISION_AI_DEFAULT_TIMEOUT_MS = 12_000;
 export const VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT = 3;
 export const VISION_AI_DEFAULT_VERTEX_LOCATION = "europe-west1";
@@ -139,6 +141,7 @@ type RawVisionPayload = {
   holderIdentity?: string | null;
   holderAddress?: string | null;
   holderPersonType?: string | null;
+  holderSiret?: string | null;
   firstRegistration?: string | null;
   certificateIssueDate?: string | null;
   fiscalPower?: string | null;
@@ -508,6 +511,7 @@ function buildResponseSchema(
       holderIdentity: nullableString,
       holderAddress: nullableString,
       holderPersonType: { type: "STRING", enum: ["PHYSIQUE", "MORALE"], nullable: true },
+      holderSiret: nullableString,
       firstRegistration: nullableString,
       certificateIssueDate: nullableString,
       fiscalPower: nullableString,
@@ -562,7 +566,7 @@ function buildPrompt(targetType: "registration" | "identity" | "sale" | "unknown
 
   if (targetType === "registration") {
     sharedRules.push(
-      "Document attendu : Certificat d'immatriculation (carte grise). Extraire A (registration), E (vin), numéro de formule (formulaNumber), C.1 (holderIdentity sans civilité M./Mme), C.3 (holderAddress complète avec CP 5 chiffres et ville), holderPersonType (PHYSIQUE ou MORALE), B (firstRegistration), I (certificateIssueDate), P.6 (fiscalPower entier).",
+      "Document attendu : Certificat d'immatriculation (carte grise). Extraire A (registration), E (vin), numéro de formule (formulaNumber), C.1 (holderIdentity sans civilité M./Mme), C.3 (holderAddress complète avec CP 5 chiffres et ville), holderPersonType, holderSiret, B (firstRegistration), I (certificateIssueDate), P.6 (fiscalPower entier). holderPersonType : PHYSIQUE uniquement si C.1 est une personne individuelle (prénom + nom, ou civilité M./MR/MME/MLLE + nom de personne). holderPersonType : MORALE pour toute société, entreprise, commerce, établissement, enseigne, camping, club, hôtel, résidence, association, mairie/commune, administration, garage, concession, holding, fondation, syndicat, même SANS forme juridique SAS/SARL/SA/EURL/SCI, et dès qu'un tampon commercial, SIRET, SIREN, RCS, CEDEX ou BP est visible sur le document. holderSiret : numéro SIRET (14 chiffres) ou SIREN (9 chiffres) visible sur le document ou son tampon si le titulaire est une personne morale, chiffres uniquement, sinon null. Plaque FNI (ancien format avant 2009, ex. 1234 AB 75) : ces cartes grises n'ont pas de numéro de formule ; extraire alors certificateIssueDate (champ I, date d'émission du certificat) si lisible.",
     );
   } else if (targetType === "identity") {
     sharedRules.push(
@@ -718,6 +722,16 @@ function validatePersonalName(raw: unknown): string | null {
   return clean;
 }
 
+function validateCompanyIdentifier(raw: unknown): string | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const digits = String(raw).replace(/\D/g, "");
+  return /^(?:\d{9}|\d{14})$/.test(digits) ? digits : null;
+}
+
+function hasCivilityPrefix(raw: unknown): boolean {
+  return typeof raw === "string" && /^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME)\s+/i.test(raw.trim());
+}
+
 function validateHolderIdentity(raw: unknown): { value: string; inferredPersonType?: "PHYSIQUE" | "MORALE" } | null {
   if (typeof raw !== "string") return null;
   let clean = tidy(raw);
@@ -729,9 +743,9 @@ function validateHolderIdentity(raw: unknown): { value: string; inferredPersonTy
   if (clean.length < 2 || clean.length > 150) return null;
   if (!/[\p{L}]{2}/u.test(clean)) return null;
   if (DISALLOWED_NAME_WORDS.test(normalizeUpper(clean))) return null;
-  if (/\b(?:SARL|SASU?|EURL|SCI|SNC|SA|SOCIETE|ASSOCIATION|GARAGE|AUTO(?:MOBILES?)?|ETS)\b/i.test(normalizeUpper(clean))) {
-    inferredPersonType = "MORALE";
-  }
+  const classified = classifyPersonType(clean, { civilityFound: inferredPersonType === "PHYSIQUE" });
+  if (classified === "MORALE") inferredPersonType = "MORALE";
+  else if (!inferredPersonType && classified) inferredPersonType = classified;
   return { value: clean, inferredPersonType };
 }
 
@@ -874,6 +888,18 @@ function mapAndValidateVisionPayload(
       if (explicitType) providerFields.holderPersonType = explicitType;
     } else if (payload.holderPersonType === "PHYSIQUE" || payload.holderPersonType === "MORALE") {
       providerFields.holderPersonType = payload.holderPersonType;
+    }
+    const holderSiret = validateCompanyIdentifier(payload.holderSiret);
+    if (holderSiret) {
+      providerFields.holderSiret = holderSiret;
+      // Un SIRET/SIREN lu sur la carte grise établit une personne morale, sauf civilité explicite.
+      if (providerFields.holderPersonType !== "MORALE" && !(holder && hasCivilityPrefix(payload.holderIdentity))) {
+        providerFields.holderPersonType = "MORALE";
+      }
+    }
+    // Un nom d'entreprise reconnu ne peut pas être rétrogradé en personne physique par Gemini.
+    if (providerFields.holderPersonType === "PHYSIQUE" && holder && hasMoraleNameSignal(holder.value)) {
+      providerFields.holderPersonType = "MORALE";
     }
     const holderAddress = validateAddress(payload.holderAddress);
     if (holderAddress) {
@@ -1068,6 +1094,20 @@ function mergeWithLocalExtraction(
   for (const [key, value] of Object.entries(validated.providerFields)) {
     const existingValue = providerFields[key]?.trim();
     const existingConfidence = providerConfidence[key] ?? 0;
+    // holderPersonType : un MORALE lu par Gemini l'emporte sur un PHYSIQUE local issu d'une heuristique
+    // (confiance <= 90 sur #90), dans les deux modes. L'inverse n'est jamais appliqué.
+    if (
+      key === "holderPersonType" &&
+      value === "MORALE" &&
+      existingValue === "PHYSIQUE" &&
+      existingConfidence < 99
+    ) {
+      providerFields[key] = value;
+      providerConfidence[key] = Math.max(assignedConfidence, existingConfidence);
+      providerConflicts.delete(key);
+      filledKeys.add(key);
+      continue;
+    }
     if (existingValue && existingConfidence >= VISION_AI_PROTECT_LOCAL_CONFIDENCE) continue;
     if (!existingValue || existingConfidence < replaceBelow) {
       providerFields[key] = value;
@@ -1249,11 +1289,10 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
           ],
         },
       ],
-      generationConfig: {
-        temperature: 0,
+      generationConfig: geminiGenerationConfig(config.model, {
         responseMimeType: "application/json",
         responseSchema: buildResponseSchema(requestTargetType, always),
-      },
+      }),
     };
 
     let url: string;

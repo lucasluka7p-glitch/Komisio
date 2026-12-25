@@ -136,7 +136,7 @@ export function providerFieldContextualHelp(field: ProviderHelpField): string {
   } else if (/pays$/i.test(lowerKey)) {
     example = 'Format attendu : nom du pays en toutes lettres, ex. « France », « Belgique » ou « Maroc ».';
   } else if (/siret/i.test(lowerKey)) {
-    example = 'Format attendu : 14 chiffres sans lettres, ex. « 12345678900012 ».';
+    example = 'Format attendu : SIREN (9 chiffres) ou SIRET (14 chiffres) sans lettres, ex. « 123456789 » ou « 12345678900012 ».';
   } else if (/siren/i.test(lowerKey)) {
     example = 'Format attendu : 9 chiffres sans lettres, ex. « 123456789 ».';
   } else if (/email|mail/i.test(lowerKey)) {
