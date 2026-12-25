@@ -41,7 +41,7 @@ export function expandProviderShortReply(text:string,prepared:PresidentSivPrepar
    const target=targets.find(t=>pending===t.country||pending===t.foreign)||targets.find(t=>missing.has(t.country)||missing.has(t.foreign))||targets.find(t=>prepared.fields.some(f=>f.key===t.country&&f.value===country||f.key===t.foreign&&f.value==='false'&&country==='France')||prepared.issues.some(issue=>/pays de naissance/.test(issue))&&prepared.fields.some(f=>f.key===t.foreign));
    if(target){controls.push(target.country+' : '+country,target.foreign+' : '+(country==='France'?'false':'true'));continue;}
   }
-  const type=/^(?:particulier|soci[ée]t[ée]|entreprise|personne physique|personne morale|physique|morale)$/i.test(part)?providerReplyValue({type:'select',options:[{value:'PHYSIQUE',label:'Personne physique'},{value:'MORALE',label:'Personne morale'}]},part):null;
+  const type=/^(?:(?:un|une|le|la)\s+)?(?:particulier|soci[ée]t[ée]|entreprise|professionnel(?:le)?|pro|personne physique|personne morale|physique|morale)[.!]?$/i.test(part)?providerReplyValue({type:'select',options:[{value:'PHYSIQUE',label:'Personne physique'},{value:'MORALE',label:'Personne morale'}]},part):null;
   const candidates=pending&&personKeys.includes(pending)?[pending]:personKeys.filter(key=>missing.has(key));
   if(type){
    if(candidates.length===1){controls.push(candidates[0]+' : '+type);oldType=candidates[0]==='ancienType';}
@@ -186,6 +186,8 @@ export function parseProviderMessage(order:{number:number;serviceId:string;custo
   }
   if(label==='pays de naissance'&&allowed.has('lieuNaissancePays')&&/^[\p{L}][\p{L}\s'’-]{1,100}$/u.test(match[2].trim())){values.lieuNaissancePays=match[2].trim();values.neEtranger=/^(?:france|fr|fra)$/i.test(match[2].trim())?'false':'true';continue;}
   if(label==='departement de naissance'&&allowed.has('lieuNaissanceDepartement')&&/^(?:0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])$/i.test(match[2].trim())){values.lieuNaissanceDepartement=match[2].trim().toUpperCase();values.neEtranger='false';continue;}
+  // Ancien libellé conservé pour les corrections écrites avec l’ancienne formulation.
+  if((label==='type de la cession a ecraser'||label==='ancien acquereur a ecraser')&&allowed.has('ecraType')){const person={type:'select',options:[{value:'PHYSIQUE',label:'Personne physique'},{value:'MORALE',label:'Personne morale'}]};const value=providerReplyValue(person,match[2])??providerReplyValue(person,match[2].replace(/^\s*particulier\s+ou\s+soci[ée]t[ée]\s*[:=]\s*/i,''));if(value)values.ecraType=value;continue;}
   const aliases:Record<string,string>={'ancien titulaire':'ancienType','nouveau titulaire':order.serviceId==='ww'?'typePersonne':order.serviceId==='cession'?'acquereurType':'nouveauType',cotitulaire:'cotitulaireKind',sexe:order.serviceId==='cession'?'acqSexe':'civilite','pays de naissance':'lieuNaissancePays','departement de naissance':'lieuNaissanceDepartement','raison sociale':'raisonSociale',siret:'siret','date du ci':prepared.fields.some(f=>f.key==='dateEmissionCertificat')?'dateEmissionCertificat':order.serviceId==='cession'?'dateCI':'dateCi'};
   const fields=prepared.fields.filter(f=>comparableText(f.key)===label||comparableText(f.label)===label||f.key===aliases[label]);if(fields.length!==1)continue;
   const f=fields[0],v=providerReplyValue(f,match[2]);if(v!==null&&v)values[f.key]=f.type==='date'?textDate(v)||v:v;
@@ -225,11 +227,11 @@ export function providerCompletionPrompt(prepared:PresidentSivPrepared|null){
  return parts.length?'👉 Envoyez en un seul message : '+parts.join(' · ')+'.':'';
 }
 export function providerReplyValue(field:{type:string;options?:{value:string;label:string}[]},input:string){
- const v=input.trim(),normal=v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+ const v=input.trim().replace(/[.!]+$/,'').trim(),normal=v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
  if(field.type!=='select')return v;
  const options=field.options||[],index=/^[1-9]\d*$/.test(v)?Number(v)-1:-1;
  if(index>=0&&options[index])return options[index].value;
  const keys=new Set(options.map(o=>o.value));
- const alias=keys.has('MME')&&/^(f|femme|feminin|mme|madame)$/.test(normal)?'MME':keys.has('M')&&/^(h|homme|masculin|monsieur)$/.test(normal)?'M':keys.has('H')&&/^(m|homme|masculin|monsieur)$/.test(normal)?'H':keys.has('F')&&/^(femme|feminin|madame)$/.test(normal)?'F':keys.has('false')&&/^(non|france|ne en france|nee en france)$/.test(normal)?'false':keys.has('true')&&/^(oui|etranger|etrangere|a l'etranger|a l’étranger)$/.test(normal)?'true':/^(particulier|personne physique|physique)$/.test(normal)?'PHYSIQUE':/^(societe|entreprise|personne morale|morale)$/.test(normal)?'MORALE':/^(aucun(?: cotitulaire)?|aucune|non|sans cotitulaire|pas de cotitulaire|seul)$/.test(normal)?'absent':null;
+ const alias=keys.has('MME')&&/^(f|femme|feminin|mme|madame)$/.test(normal)?'MME':keys.has('M')&&/^(h|homme|masculin|monsieur)$/.test(normal)?'M':keys.has('H')&&/^(m|homme|masculin|monsieur)$/.test(normal)?'H':keys.has('F')&&/^(femme|feminin|madame)$/.test(normal)?'F':keys.has('false')&&/^(non|france|ne en france|nee en france)$/.test(normal)?'false':keys.has('true')&&/^(oui|etranger|etrangere|a l'etranger|a l’étranger)$/.test(normal)?'true':/^(?:(?:un|une|le|la)\s+)?(?:particulier|personne physique|physique)$/.test(normal)?'PHYSIQUE':/^(?:(?:un|une|le|la)\s+)?(?:societe|entreprise|professionnel|professionnelle|pro|personne morale|morale)$/.test(normal)?'MORALE':/^(aucun(?: cotitulaire)?|aucune|non|sans cotitulaire|pas de cotitulaire|seul)$/.test(normal)?'absent':null;
  return options.find(o=>o.value===alias||o.value.toLowerCase()===normal||o.label.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()===normal)?.value||null;
 }
