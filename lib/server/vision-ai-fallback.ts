@@ -1,3 +1,4 @@
+import { geminiGenerationConfig } from "./gemini-generation-config";
 import { createSign } from "node:crypto";
 import type { DocumentExtraction, DocumentRole, DocumentType } from "../document-extraction";
 import { isSupportingDocumentSource } from "../document-prefill";
@@ -7,7 +8,7 @@ import { registrationNumber } from "../vehicle-identifiers";
 import { classifyPersonType, hasMoraleNameSignal } from "../person-type";
 
 export const VISION_AI_MAX_CONFIDENCE = 88;
-export const VISION_AI_DEFAULT_MODEL = "gemini-2.5-flash";
+export const VISION_AI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const VISION_AI_DEFAULT_TIMEOUT_MS = 12_000;
 export const VISION_AI_DEFAULT_MAX_CALLS_PER_DRAFT = 3;
 export const VISION_AI_DEFAULT_VERTEX_LOCATION = "europe-west1";
@@ -1288,11 +1289,10 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
           ],
         },
       ],
-      generationConfig: {
-        temperature: 0,
+      generationConfig: geminiGenerationConfig(config.model, {
         responseMimeType: "application/json",
         responseSchema: buildResponseSchema(requestTargetType, always),
-      },
+      }),
     };
 
     let url: string;

@@ -1,4 +1,4 @@
-import {resolveStrictSiretFields,sirenResolutionMessage} from './siren-resolution';
+import {resolveStrictSiretFields,sirenResolutionMessage,blockingSourceSirenFailures,resolvedSirenUpdateWhere,persistResolvedSirenFields} from './siren-resolution';
 import {recordSignal} from './operations-signals';
 import {accountingCustomerRequiredAlert,assessCachedProviderBilling,assessLiveProviderBilling,selectProviderBilling,rejectedBeforeCreation} from '../provider-billing';
 import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmissionMessage,registrationOcrGuard} from '../siv24-guardrails';
@@ -294,11 +294,15 @@ export async function processPresidentSivOutbox(){
    const overridesNow=record(row.overrides),sourceNow=record(row.sourceFields);
    const [ro,rs]=await Promise.all([resolveStrictSiretFields(overridesNow),resolveStrictSiretFields(sourceNow)]);
    if(ro.changed.length||rs.changed.length){
-    row={...row,...await db.presidentSivSubmission.update({where:{id:row.id},data:{...(ro.changed.length?{overrides:ro.values}:{}),...(rs.changed.length?{sourceFields:rs.values}:{})}})};
+    // Verrouillage optimiste : ne jamais écraser une modification concurrente (admin) survenue pendant la recherche SIREN.
+    const saved=await persistResolvedSirenFields(args=>db.presidentSivSubmission.updateMany(args as Parameters<typeof db.presidentSivSubmission.updateMany>[0]),row,{...(ro.changed.length?{overrides:ro.values}:{}),...(rs.changed.length?{sourceFields:rs.values}:{})});
+    if(!saved)return {configured:true,submitted:0};
+    row={...row,version:row.version+1,...(ro.changed.length?{overrides:ro.values}:{}),...(rs.changed.length?{sourceFields:rs.values}:{})};
    }
-   const failure=[...ro.failures,...rs.failures][0];
+   const effectiveOverrides=ro.changed.length?ro.values:overridesNow;
+   const failure=[...ro.failures,...blockingSourceSirenFailures(rs.failures,effectiveOverrides,row.demarcheType)][0];
    if(failure){
-    await db.presidentSivSubmission.updateMany({where:{id:row.id,version:row.version},data:{status:'NEEDS_REVIEW',error:sirenResolutionMessage('SIRET',failure.reason),version:{increment:1}}});
+    await db.presidentSivSubmission.updateMany({where:resolvedSirenUpdateWhere(row.id,row.version),data:{status:'NEEDS_REVIEW',error:sirenResolutionMessage('SIRET',failure.reason),version:{increment:1}}});
     return {configured:true,submitted:0,needsReview:true};
    }
   }

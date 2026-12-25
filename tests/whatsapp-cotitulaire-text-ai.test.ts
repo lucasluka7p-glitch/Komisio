@@ -203,7 +203,8 @@ test('text AI: natural-language message is parsed and deterministically validate
   assert.equal(res.outcome, 'filled');
   assert.equal(headers['x-goog-api-key'], 'test-key');
   const generation = (body as unknown as { generationConfig: { temperature: number; responseMimeType: string } }).generationConfig;
-  assert.equal(generation.temperature, 0);
+  // Défaut gemini-3.5-flash-lite : temperature omise (dépréciée sur Gemini 3.x).
+  assert.equal('temperature' in generation, false);
   assert.equal(generation.responseMimeType, 'application/json');
   assert.deepEqual(res.fields, {
     registration: 'AB-123-CD',

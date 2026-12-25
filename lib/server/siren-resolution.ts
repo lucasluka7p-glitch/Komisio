@@ -101,3 +101,50 @@ export async function resolveStrictSiretFields(
   }
   return { values: next, changed, failures };
 }
+
+/**
+ * Échecs de résolution des `sourceFields` qui bloquent réellement l'envoi.
+ * Un échec est ignoré si le champ fournisseur correspondant est déjà fourni dans `overrides`
+ * (la valeur admin remplace la source), par exemple un SIRET 14 chiffres saisi à la main.
+ * `holderSiret` alimente `ancienSiret` (CTVO_SIV_PRO, ECRA) ou `titulaireSiret` (ADR, MODIF).
+ */
+export function blockingSourceSirenFailures(
+  failures: { key: string; reason: 'not_found' | 'unavailable' | 'invalid' }[],
+  overrides: Record<string, string>,
+  demarcheType?: string | null,
+): { key: string; reason: 'not_found' | 'unavailable' | 'invalid' }[] {
+  const overridden = (key: string) => typeof overrides[key] === 'string' && overrides[key].trim() !== '';
+  return failures.filter((failure) => {
+    if (overridden(failure.key)) return false;
+    if (failure.key !== 'holderSiret') return true;
+    const targets = demarcheType === 'ADR' || demarcheType === 'MODIF'
+      ? ['titulaireSiret']
+      : demarcheType === 'CTVO_SIV_PRO' || demarcheType === 'ECRA'
+        ? ['ancienSiret']
+        : ['ancienSiret', 'titulaireSiret'];
+    return !targets.some(overridden);
+  });
+}
+
+export const PRESIDENTSIV_RESOLVABLE_STATUSES = ['PENDING', 'WAITING_AUTH', 'WAITING_BILLING', 'REJECTED'] as const;
+
+/** Condition de verrouillage optimiste pour enregistrer les SIRET résolus avant l'envoi. */
+export function resolvedSirenUpdateWhere(id: string, version: number) {
+  return { id, version, status: { in: [...PRESIDENTSIV_RESOLVABLE_STATUSES] } };
+}
+
+/**
+ * Enregistre les SIRET résolus avec verrouillage optimiste (id + version + statut envoyable) et incrémente la version.
+ * Retourne false si une modification concurrente a eu lieu (count === 0) : l'envoi doit alors être abandonné.
+ */
+export async function persistResolvedSirenFields(
+  updateMany: (args: { where: ReturnType<typeof resolvedSirenUpdateWhere>; data: Record<string, unknown> }) => Promise<{ count: number }>,
+  row: { id: string; version: number },
+  data: Record<string, unknown>,
+): Promise<boolean> {
+  const saved = await updateMany({
+    where: resolvedSirenUpdateWhere(row.id, row.version),
+    data: { ...data, version: { increment: 1 } },
+  });
+  return saved.count > 0;
+}
