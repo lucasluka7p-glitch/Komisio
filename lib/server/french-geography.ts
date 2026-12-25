@@ -68,3 +68,33 @@ export async function addressCommune(city:string,postcode:string){
  const prefix=rows.filter(v=>geographicName(v.nom.split(/[-\s]/).slice(0,city.trim().split(/[-\s]/).length).join(' '))===key);
  return !exact.length&&prefix.length===1?prefix[0]:null;
 }
+
+/** Grandes communes françaises dont le nom correspond à un seul département
+ * (vérifié sur geo.api.gouv.fr). Les homonymes multi-départements (La Rochelle,
+ * Montreuil, Saint-Denis, Valence, Saint-Paul, Beaumont…) sont volontairement exclus. */
+const MAJOR_BIRTH_DEPARTMENTS:Record<string,string>={
+ mulhouse:'68',strasbourg:'67',bordeaux:'33',toulouse:'31',nice:'06',nantes:'44',montpellier:'34',lille:'59',rennes:'35',reims:'51',
+ lehavre:'76',toulon:'83',grenoble:'38',dijon:'21',angers:'49',nimes:'30',clermontferrand:'63',lemans:'72',aixenprovence:'13',brest:'29',
+ tours:'37',amiens:'80',limoges:'87',annecy:'74',perpignan:'66',besancon:'25',metz:'57',orleans:'45',rouen:'76',caen:'14',nancy:'54',
+ avignon:'84',poitiers:'86',pau:'64',colmar:'68',bayonne:'64',chambery:'73',troyes:'10',saintetienne:'42',villeurbanne:'69',
+ boulognebillancourt:'92',nanterre:'92',creteil:'94',versailles:'78',argenteuil:'95',paris:'75',lyon:'69',marseille:'13',
+};
+export function localBirthDepartment(input:string):string|null{
+ const raw=input.replace(/\s*\((?:\d{2,3}|2[AB])\)\s*$/i,'').trim();
+ return MAJOR_BIRTH_DEPARTMENTS[geographicName(raw)]||null;
+}
+/** Département de naissance déduit d'une commune française, uniquement sans ambiguïté.
+ * Correspondances exactes normalisées ; un seul département distinct exigé.
+ * Repli sur la table locale si la référence officielle est indisponible. Ne lève jamais. */
+export async function birthDepartmentFromCommune(input:string):Promise<string|null>{
+ try{
+  const district=frenchBirthDistrict(input);if(district)return district.codeDepartement;
+  const local=localBirthDepartment(input);
+  const reference=await birthReference(input);
+  if(!reference.available)return local;
+  const departments=new Set(reference.candidates.map(c=>c.codeDepartement));
+  if(departments.size===1)return [...departments][0];
+  if(departments.size===0)return local;
+  return null;
+ }catch{return null;}
+}

@@ -2,7 +2,7 @@ import {Prisma} from '@prisma/client';
 import {db,serializable} from './db';
 import {preparePresidentSiv,presidentSivOverrideKeys} from '../presidentsiv';
 import {providerAnswers,mergeProviderSources,providerSourceSignature} from './whatsapp-provider';
-import {departmentFromInput,birthCommune,birthReference,addressCommune,communesByPostcode,geographicName} from './french-geography';
+import {departmentFromInput,birthCommune,birthDepartmentFromCommune,birthReference,addressCommune,communesByPostcode,geographicName} from './french-geography';
 
 type RecordState=Record<string,Prisma.JsonValue>;
 /** Recover only the same person's previously supplied commune for the same
@@ -42,18 +42,26 @@ export async function enrichWhatsAppGeography(id:string,actorId?:string){
   }
   if(!place){const previous=await previousBirthplace(draft,{...initialSource,...fields});if(previous){place=previous.place;recoveredFrom=previous.draftId;}}
   const town=place?await birthCommune(place,department||undefined):null;
+  // Département absent : déduire depuis la commune française uniquement si elle n'appartient qu'à un seul département.
+  // Un département déjà saisi ou lu (department) n'est jamais remplacé.
+  const knownDepartment=!!(manual.lieuNaissanceDepartement||initialSource[draft.serviceId==='ww'?'holderBirthDepartment':'buyerBirthDepartment']||'').trim();
+  const deduced=!town&&!department&&!knownDepartment&&place?await birthDepartmentFromCommune(place):null;
   if(!town&&department&&reference.candidates.length)issues.push('Département de naissance : cette commune correspond au '+[...new Set(reference.candidates.map(c=>c.codeDepartement))].join(' ou ')+'. Corrigez le département ou la ville.');
   if(town){
    suggestions.lieuNaissanceCommune=town.nom;suggestions.lieuNaissanceDepartement=town.codeDepartement;suggestions.neEtranger='false';suggestions.lieuNaissancePays='France';
    if(Object.hasOwn(manual,'lieuNaissanceCommune'))manual.lieuNaissanceCommune=town.nom;
    if(fields.buyerBirthPlace&&geographicName(fields.buyerBirthPlace.replace(/\s*\([^)]*\)\s*$/,''))===geographicName(town.nom)||recoveredFrom)fields.buyerBirthPlace=town.nom;
   }else if(department){suggestions.lieuNaissanceDepartement=department;suggestions.neEtranger='false';}
+  else if(deduced){suggestions.lieuNaissanceDepartement=deduced;suggestions.neEtranger='false';if(!suggestions.lieuNaissancePays)suggestions.lieuNaissancePays='France';}
  }
  const initialPrepared=preparePresidentSiv({...draft,fields:initialSource},manual),scopedValues=Object.fromEntries(initialPrepared.fields.map(f=>[f.key,f.value]));
  for(const prefix of ['coti',...(draft.serviceId==='ecrasement-carte-grise'?['ecra']:[])]){
   const key=(s:string)=>prefix+s[0].toUpperCase()+s.slice(1),place=scopedValues[key('lieuNaissanceCommune')],country=scopedValues[key('lieuNaissancePays')];
   if(!place||scopedValues[key('neEtranger')]==='true'||country&&!/^(?:france|fr|fra)$/i.test(country))continue;
   const department=await departmentFromInput(scopedValues[key('lieuNaissanceDepartement')]||''),town=await birthCommune(place,department||undefined);
+  const knownDepartment=!!(scopedValues[key('lieuNaissanceDepartement')]||'').trim();
+  const deduced=!town&&!department&&!knownDepartment?await birthDepartmentFromCommune(place):null;
+  if(deduced){suggestions[key('lieuNaissanceDepartement')]=deduced;suggestions[key('neEtranger')]='false';suggestions[key('lieuNaissancePays')]='France';}
   if(town){
    suggestions[key('lieuNaissanceCommune')]=town.nom;suggestions[key('lieuNaissanceDepartement')]=town.codeDepartement;suggestions[key('neEtranger')]='false';suggestions[key('lieuNaissancePays')]='France';
    if(manual[key('lieuNaissanceCommune')])manual[key('lieuNaissanceCommune')]=town.nom;

@@ -277,7 +277,7 @@ function fiv(b:Builder){
  return {titulaire:siret?'MORALE':'PHYSIQUE',nomOuRaisonSociale,siret:nullable(siret),immatriculation:registration,vin,numeroFormule:ci.numeroFormule,dateEmissionCertificat:ci.dateCi};
 }
 function ecra(b:Builder){
- const payload=cg(b),type=b.select('ecraType','Type de la cession à écraser',true,personOptions);let old:Record<string,unknown>={};
+ const payload=cg(b),type=b.select('ecraType','Ancien acquéreur à écraser : particulier ou société',true,personOptions);let old:Record<string,unknown>={};
  if(type==='PHYSIQUE'){
   const scoped=new Builder(Object.fromEntries(identityKeys.map(k=>[k,b.values['ecra'+k[0].toUpperCase()+k.slice(1)]||''])));old=identity(scoped);
   const key=(k:string)=>'ecra'+k[0].toUpperCase()+k.slice(1);
