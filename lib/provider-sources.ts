@@ -1,6 +1,7 @@
 import {includedDocument,supportingDocument} from './document-matching';
 import {registrationNumber} from './vehicle-identifiers';
 import {differentBuyer,buyerKeys} from './buyer-evidence';
+import {prepareSourceFiles,formerOwnerTypeDecision,sourceValue,isRegistrationSource} from './provider-arbitration';
 import {providerOcrFieldKeys} from './document-extraction';
 
 const SINGLE_CHAR_ALLOWED_KEYS = new Set([
@@ -144,6 +145,11 @@ function prioritizeRegistrationOwner(files:SourceFile[]):SourceFile[] {
   const differentOwner=!!saleOwner&&owners.length>0&&owners.every(reg=>!compatibleOwners(shape(reg).providerFields!.holderIdentity,saleOwner));
   for(const key of FORMER_OWNER_KEYS){
    const registrationProvides=registrations.some(reg=>reliable(reg,key));
+   // P1 : un PHYSIQUE heuristique (< 90) de la carte grise ne retire pas le MORALE + SIRET de la cession.
+   const saleMorale=provider.holderPersonType==='MORALE'&&/^(?:\d{9}|\d{14})$/.test((provider.holderSiret||'').replace(/\D/g,''));
+   const heuristicPhysiqueOnly=key!=='holderIdentity'&&saleMorale&&!differentOwner
+    &&!registrations.some(reg=>shape(reg).providerFields?.holderPersonType==='MORALE'||!!shape(reg).providerFields?.holderSiret);
+   if(heuristicPhysiqueOnly)continue;
    if(registrationProvides||(differentOwner&&key!=='holderIdentity')){
     delete provider[key];
     conflicts=conflicts.filter(k=>k!==key);
@@ -217,18 +223,35 @@ function applyProviderFiles(values:Record<string,string>,files:{fieldKey?:string
   }
  }
 }
-export function mergeProviderSources(fields:unknown,files:{fieldKey?:string|null;extraction:unknown}[],options?:{allowSupportingOverride?:boolean}){
- const values={...(fields as Record<string,string>)};
+export function mergeProviderSources(fields:unknown,files:{fieldKey?:string|null;extraction:unknown}[],options?:{allowSupportingOverride?:boolean;automatic?:Record<string,string>}){
+ const prepared=prepareSourceFiles((fields||{}) as Record<string,string>,files,options?.automatic);
+ files=prepared.files;
+ const values={...prepared.values};
  const included=prioritizeRegistrationOwner(files.filter(includedDocument));
  if(options?.allowSupportingOverride){
   applyProviderFiles(values,included,false);
+  applyFormerOwnerTypeDecision(values,included);
   return values;
  }
  const primary=included.filter(file=>file.fieldKey!==supportingDocument.key);
  const supporting=included.filter(file=>file.fieldKey===supportingDocument.key);
  applyProviderFiles(values,primary,false);
  applyProviderFiles(values,supporting,true);
+ applyFormerOwnerTypeDecision(values,included);
  return values;
+}
+function applyFormerOwnerTypeDecision(values:Record<string,string>,files:SourceFile[]){
+ const decision=formerOwnerTypeDecision(files);
+ if(!decision)return;
+ if(decision.kind==='morale'){
+  values.holderPersonType='MORALE';
+  if(!values.holderSiret?.trim())values.holderSiret=decision.siret;
+  if(!values.holderIdentity?.trim()&&decision.identity)values.holderIdentity=decision.identity;
+  // La raison sociale de la cession remplace un nom heuristique seulement si le nom retenu est absent.
+  return;
+ }
+ // Deux signaux forts contradictoires : ne pas forcer PHYSIQUE, le conflit est signalé au récapitulatif.
+ if(values.holderPersonType==='PHYSIQUE')delete values.holderPersonType;
 }
 export function providerVehicleIssues(files:{fieldKey?:string|null;extraction:unknown}[],selected?:string){
  const plates=new Set<string>(),pieces=new Map<string,Set<number>>();

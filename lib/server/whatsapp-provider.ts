@@ -4,6 +4,8 @@ import {saleGivenNames} from '../sale-given-names';
 import {purchaseProfessional} from '../purchase-declaration';
 import {includedDocument} from '../document-matching';
 import {providerCanonicalKey,mergeProviderSources,providerVehicleIssues} from '../provider-sources';
+import {criticalReadingIssues,criticalReadingMessage,formerOwnerTypeDecision} from '../provider-arbitration';
+import {previousHolderIdentityDocuments,clearPreviousHolderBuyerValues} from '../buyer-evidence';
 export {providerCanonicalKey,mergeProviderSources,providerVehicleIssues} from '../provider-sources';
 import {isWhatsAppIdentityText} from '../whatsapp-intake';
 import {expandCompactProviderReview} from '../whatsapp-review';
@@ -106,7 +108,10 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
  const workflow=await tx.workflowSettings.findUnique({where:{id:'platform'}});
  if(workflow?.processingDestination!=='PRESIDENTSIV'||!Object.hasOwn(PRESIDENTSIV_SERVICE_MAP,draft.serviceId))return null;
  const files=await tx.whatsAppFile.findMany({where:{draftId:draft.id},orderBy:{createdAt:'asc'},select:{extraction:true,fieldKey:true,detectedKeys:true,ocrStatus:true}});
- const values=mergeProviderSources(draft.fields,files);
+ const draftFields={...((draft.fields||{}) as Record<string,string>)};
+ const automatic=(draft.ocrState as {automatic?:Record<string,string>}|null)?.automatic;
+ const excludedIdentities=[...previousHolderIdentityDocuments(files.filter(includedDocument),draftFields)];
+ const values=mergeProviderSources(clearPreviousHolderBuyerValues(draftFields,automatic,excludedIdentities),files,{automatic});
  const saved=resolvedProviderAnswers(draft.ocrState,values,files);
  const dealer=['carte-grise','carte-grise-sans-ct'].includes(draft.serviceId)?purchaseProfessional(files,{registration:saved.immatriculation||values.registration,vin:saved.vin||values.vin}):null;
  const useDealer=dealer&&(!saved.ancienNom||comparableText(saved.ancienNom)===comparableText(dealer.name))&&(!saved.ancienType||saved.ancienType==='MORALE');
@@ -138,6 +143,16 @@ export async function prepareWhatsAppProvider(tx:Prisma.TransactionClient,draft:
  if(prepared.unsupportedReason)prepared.issues.push(prepared.unsupportedReason);
  if(geo?.sourceSignature===providerSourceSignature(values,providerAnswers(draft.ocrState),files)&&Array.isArray(geo.issues))prepared.issues.push(...geo.issues.filter((v):v is string=>typeof v==='string'));
  const ocrManualConfirmed=typeof draft.version==='number'&&(draft.ocrState as {ocrManualConfirmedVersion?:number}|null)?.ocrManualConfirmedVersion===draft.version;
+ const answersForReview=providerAnswers(draft.ocrState);
+ const typeDecision=formerOwnerTypeDecision(files);
+ if(typeDecision?.kind==='conflict'&&!saved.ancienType&&!prepared.manualReview){
+  prepared.manualReview='⚠️ Ancien titulaire à confirmer : la carte grise indique une personne physique'+(typeDecision.physique?' ('+typeDecision.physique+')':'')+' alors que la cession indique une personne morale'+(typeDecision.morale?' ('+typeDecision.morale+')':'')+' avec SIRET '+typeDecision.siret+'. Indiquez « Ancien titulaire : personne physique » ou « Ancien titulaire : personne morale ».';
+ }
+ const criticalConfirmed=(draft.ocrState as {criticalConflictsConfirmedVersion?:number}|null)?.criticalConflictsConfirmedVersion===draft.version;
+ const settled={vin:criticalConfirmed||!!(answersForReview.vin||answersForReview.numeroSerie||answersForReview.confirmerNumeroSerie),holderIdentity:criticalConfirmed||!!answersForReview.ancienNom};
+ const critical=criticalReadingIssues(files,settled);
+ if(critical.length&&!prepared.manualReview)prepared.manualReview=criticalReadingMessage(critical);
+ (prepared as {criticalReadingConfirmationRequired?:boolean}).criticalReadingConfirmationRequired=critical.length>0;
  const ocrGuard=registrationOcrGuard(files,ocrManualConfirmed);
  if(ocrGuard.blocked&&!prepared.manualReview)prepared.manualReview=ocrGuard.message||undefined;
  return {...prepared,sourceFields:values,resolvedOverrides,purchaseProfessional:dealer,registeredHolder:values.holderIdentity||'',ocrManualConfirmationRequired:ocrGuard.requiresConfirmation};
