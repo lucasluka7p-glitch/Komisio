@@ -2,7 +2,8 @@ import {Prisma} from '@prisma/client';
 import {db,serializable} from './db';
 import {preparePresidentSiv,presidentSivOverrideKeys} from '../presidentsiv';
 import {providerAnswers,mergeProviderSources,providerSourceSignature} from './whatsapp-provider';
-import {departmentFromInput,birthCommune,birthDepartmentFromCommune,birthReference,addressCommune,communesByPostcode,geographicName} from './french-geography';
+import {departmentFromInput,birthCommune,birthDepartmentFromCommune,birthReference,addressCommune,communesByPostcode,geographicName,suggestBirthCommunes} from './french-geography';
+import {splitBirthCommuneInput,BIRTH_COMMUNE_EXAMPLE} from '../birth-commune';
 
 type RecordState=Record<string,Prisma.JsonValue>;
 /** Recover only the same person's previously supplied commune for the same
@@ -35,7 +36,11 @@ export async function enrichWhatsAppGeography(id:string,actorId?:string){
   const reference=place?await birthReference(place):{available:true,candidates:[]};
   if(!reference.available)retryAfter=Date.now()+30000;
   const misplaced=place&&reference.available&&!reference.candidates.length?await departmentFromInput(place):null;
-  if(place&&country==='false'&&reference.available&&!reference.candidates.length&&!misplaced)issues.push('Commune de naissance : « '+place+' » n’a pas été retrouvée en France. Vérifiez la commune et le pays de naissance.');
+  if(place&&country==='false'&&reference.available&&!reference.candidates.length&&!misplaced){
+   // Dès le 1er rejet : proposer des communes proches (référence officielle ou table locale), sinon un exemple de saisie.
+   const close=await suggestBirthCommunes(place);
+   issues.push('Commune de naissance : « '+place+' » n’a pas été retrouvée en France. '+(close.length?'Vouliez-vous dire : '+close.map(c=>c.nom+' ('+c.codeDepartement+')').join(', ')+' ? Répondez avec la commune exacte, ou avec la commune et son département, ex. '+close[0].nom+' ('+close[0].codeDepartement+').':'Vérifiez l’orthographe et répondez avec le '+BIRTH_COMMUNE_EXAMPLE[0].toLowerCase()+BIRTH_COMMUNE_EXAMPLE.slice(1)+'.')+' Si la naissance a eu lieu à l’étranger, indiquez le pays.');
+  }
   if(misplaced){
    department=department||misplaced;manual.lieuNaissanceCommune='';
    if(geographicName(fields.buyerBirthPlace||'')===geographicName(place))fields.buyerBirthPlace='';place='';
@@ -46,7 +51,18 @@ export async function enrichWhatsAppGeography(id:string,actorId?:string){
   // Un département déjà saisi ou lu (department) n'est jamais remplacé.
   const knownDepartment=!!(manual.lieuNaissanceDepartement||initialSource[draft.serviceId==='ww'?'holderBirthDepartment':'buyerBirthDepartment']||'').trim();
   const deduced=!town&&!department&&!knownDepartment&&place?await birthDepartmentFromCommune(place):null;
-  if(!town&&department&&reference.candidates.length)issues.push('Département de naissance : cette commune correspond au '+[...new Set(reference.candidates.map(c=>c.codeDepartement))].join(' ou ')+'. Corrigez le département ou la ville.');
+  // Département indiqué dans la saisie elle-même (« Saint-Denis 93 », « Mulhouse 68100 ») : utilisé seulement s'il n'est pas déjà connu.
+  const hinted=place&&!department&&!knownDepartment?splitBirthCommuneInput(place).department:null;
+  const hintedDepartment=hinted&&!deduced&&(!reference.candidates.length||reference.candidates.some(c=>c.codeDepartement===hinted))?hinted:null;
+  if(hintedDepartment)department=hintedDepartment;
+  // Homonymes : lister dès maintenant les départements possibles pour éviter une boucle de rejets.
+  const homonymDepartments=[...new Set(reference.candidates.map(c=>c.codeDepartement))];
+  if(place&&!town&&!department&&!deduced&&!knownDepartment&&homonymDepartments.length>1){
+   const name=splitBirthCommuneInput(place).commune;
+   issues.push('Commune de naissance : plusieurs communes s’appellent « '+name+' ». Précisez le département : '+homonymDepartments.map(d=>name+' ('+d+')').join(' ou ')+'. Répondez avec le département (ex. '+homonymDepartments[0]+') ou « '+name+' ('+homonymDepartments[0]+') ».');
+  }
+  if(!town&&department&&reference.candidates.length&&!reference.candidates.some(c=>c.codeDepartement===department)){const name=splitBirthCommuneInput(place).commune,deps=[...new Set(reference.candidates.map(c=>c.codeDepartement))];issues.push('Département de naissance : cette commune correspond au '+deps.join(' ou ')+'. Répondez avec le bon département, par exemple « '+name+' ('+deps[0]+') ».');}
+  if(!town&&department===hintedDepartment&&hintedDepartment){const hintedTown=await birthCommune(place,hintedDepartment);if(hintedTown){suggestions.lieuNaissanceCommune=hintedTown.nom;suggestions.lieuNaissanceDepartement=hintedTown.codeDepartement;suggestions.neEtranger='false';suggestions.lieuNaissancePays='France';}}
   if(town){
    suggestions.lieuNaissanceCommune=town.nom;suggestions.lieuNaissanceDepartement=town.codeDepartement;suggestions.neEtranger='false';suggestions.lieuNaissancePays='France';
    if(Object.hasOwn(manual,'lieuNaissanceCommune'))manual.lieuNaissanceCommune=town.nom;
