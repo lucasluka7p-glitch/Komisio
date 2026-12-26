@@ -18,6 +18,15 @@ export function ocrFieldPriorities(fields:Record<string,string>,confidence:Recor
   if (!types.includes('registration') && (types.includes('provisional_registration') || types.includes('vehicle_record') || types.includes('sale'))) {
     for (const key of ['registration','vin','formulaNumber']) if (key in priorities) priorities[key] = 0;
   }
+  // The registration certificate's C.1 is the primary former-owner source.
+  if ('holderIdentity' in priorities) {
+    if (types.includes('registration')) {
+      if (confidence.holderIdentity >= 90) priorities.holderIdentity = 3;
+      else if (confidence.holderIdentity >= 65) priorities.holderIdentity = 2;
+    } else if (types.includes('sale')) {
+      priorities.holderIdentity = Math.min(priorities.holderIdentity, 1);
+    }
+  }
   const partialSale=types.includes('sale')&&(!fields.buyerLastName||!fields.buyerFirstName);
   // A form containing only one name does not contradict a complete identity.
   if(partialSale)for(const key of ['buyerLastName','buyerFirstName'])if(key in priorities)priorities[key]=0;

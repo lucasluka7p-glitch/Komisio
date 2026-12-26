@@ -132,6 +132,120 @@ function holderStampIdentifier(text: string): string | null {
   if (siren) return siren[1].replace(/\s/g, '');
   return null;
 }
+/** Former owner on a Cerfa 15776. Only the « Ancien propriétaire » section is read. */
+function saleFormerOwner(text: string): { identity?: string; type?: 'PHYSIQUE' | 'MORALE'; siret?: string; conflicts: string[] } {
+  const rows = text.slice(0, 500000).normalize('NFC').split(/\r?\n/).map(tidy).filter(Boolean);
+  const sections: string[][] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const n = normalize(rows[i]);
+    if (!/^(?:[0-9]+[.)-]?\s*)?(?:L[' ]?|LE\s+)?(?:ANCIEN PROPRIETAIRE|ANCIEN TITULAIRE|CEDANT|VENDEUR)(?:\s*\((?:VENDEUR|CEDANT)\))?\s*:?\s*$/.test(n)) continue;
+    const section: string[] = [];
+    for (let j = i + 1; j < rows.length; j++) {
+      const next = normalize(rows[j]);
+      if (/^(?:[0-9]+[.)-]?\s*)?(?:LE\s+)?(?:NOUVEAU PROPRIETAIRE|NOUVEAU TITULAIRE|ACQUEREUR|ACHETEUR)\b/.test(next)) break;
+      section.push(rows[j]);
+    }
+    sections.push(section);
+  }
+  const identities: string[] = [], types: string[] = [], ids: string[] = [];
+  for (const section of sections) {
+    let identity: string | undefined;
+    let civility = false;
+    const cleanName = (raw: string): string | null => {
+      let value = tidy(raw.replace(/^[,:=–-]+\s*/, ''));
+      // The SIRET is printed to the right of the name on the same Cerfa row.
+      value = tidy(value.replace(/\s+(?:N[°O]\s*)?(?:SIRET|SIREN)\b.*$/i, '').replace(/\s+\d(?:[ .]?\d){8}(?:[ .]?\d){0,5}\s*$/, ''));
+      if (/^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME|MADEMOISELLE)\s+/i.test(value)) {
+        civility = true;
+        value = tidy(value.replace(/^(?:M\.?|MR\.?|MME\.?|MLLE\.?|MONSIEUR|MADAME|MADEMOISELLE)\s+/i, ''));
+      }
+      value = tidy(value.replace(/[,;]+/g, ' '));
+      const n = normalize(value);
+      if (value.length < 2 || value.length > 150 || !/[\p{L}]{2}/u.test(value)) return null;
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}\s'’&.-]*$/u.test(value)) return null;
+      if (/\b(?:NOM D[' ]USAGE|LE CAS ECHEANT|RAISON SOCIALE|PERSONNE PHYSIQUE|PERSONNE MORALE|SIRET|SIREN|ADRESSE|SIGNATURE|SOUSSIGNE|PROPRIETAIRE|CODE POSTAL|DATE DE NAISSANCE)\b/.test(n)) return null;
+      if (/^(?:NOM|PRENOMS?|ADRESSE|NE|NEE|CERTIFIE|FAIT A|NULL|INCONNU|ILLISIBLE)(?:\b.*)?$/.test(n) && /^(?:NOM|PRENOMS?|ADRESSE|CERTIFIE|FAIT A|NULL|INCONNU|ILLISIBLE)$/.test(n)) return null;
+      return value;
+    };
+    // The identity block ends at the address or the transfer declaration.
+    const end = section.findIndex(row => /^(?:ADRESSE|CERTIFIE|JE CERTIFIE|FAIT A|SIGNATURE)\b/.test(normalize(row)));
+    const block = end >= 0 ? section.slice(0, end) : section;
+    let last: string | null = null, first: string | null = null;
+    for (let i = 0; i < block.length; i++) {
+      const row = block[i], n = normalize(row);
+      const combined = /^(?:NOM,?\s*NOM D[' ]USAGE(?:\s+LE CAS ECHEANT)?\s+ET\s+PRENOMS?\s+OU\s+RAISON SOCIALE|NOM\s+OU\s+RAISON SOCIALE|RAISON SOCIALE|DENOMINATION(?:\s+SOCIALE)?|NOM\s+ET\s+PRENOMS?|JE\s+SOUSSIGNE(?:E|\(E\))?)(?:\s*[,:=–-]\s*|\s+|$)/.exec(n);
+      if (combined) {
+        let rest = tidy(row.slice(combined[0].length));
+        rest = tidy(rest.replace(/^N[°O]\s*SIRET,?\s*\(LE CAS ECHEANT\)\s*/i, ''));
+        if (!rest) {
+          for (let j = i + 1; j < block.length && j <= i + 2; j++) {
+            const candidate = block[j];
+            if (/^(?:NOM,?\s*NOM D[' ]USAGE|N[°O]\s*SIRET)/.test(normalize(candidate))) {
+              // The printed label may precede or follow the handwritten value.
+              continue;
+            }
+            rest = candidate;
+            break;
+          }
+        }
+        const value = cleanName(rest);
+        if (value && !identity) identity = value;
+        continue;
+      }
+      const lastMatch = /^NOM(?:\s+DE\s+(?:FAMILLE|NAISSANCE))?\s*[:=]\s*(.+)$/.exec(n);
+      const firstMatch = /^PRENOMS?(?:\(S\))?\s*[:=]\s*(.+)$/.exec(n);
+      if (lastMatch) last = personalName(row.slice(row.length - lastMatch[1].length));
+      if (firstMatch) first = personalName(row.slice(row.length - firstMatch[1].length));
+    }
+    if (!identity && last && first) identity = last + ' ' + first;
+
+    const all = normalize(section.join('\n'));
+    const moraleChecked = /(?:^|[\s])(?:[☒☑✓✔✗✘■●]|X|\[X\]|\(X\))\s*PERSONNE MORALE\b|\bPERSONNE MORALE\s*(?:[☒☑✓✔✗✘■●]|\[X\]|\(X\)|:\s*X\b)/u.test(all);
+    const physiqueChecked = /(?:^|[\s])(?:[☒☑✓✔✗✘■●]|X|\[X\]|\(X\))\s*PERSONNE PHYSIQUE\b|\bPERSONNE PHYSIQUE(?:\s+OU\s+ENTREPRISE INDIVIDUELLE)?\s*(?:[☒☑✓✔✗✘■●]|\[X\]|\(X\)|:\s*X\b)/u.test(all);
+
+    const foundIds: string[] = [];
+    for (const match of all.matchAll(/\b(?:SIRET|SIREN)\b(?:\s*,?\s*\(LE CAS ECHEANT\))?\s*(?:N[°O]\s*)?[:.=,-]?\s*(\d(?:[ .]?\d)*)/g)) {
+      const digits = match[1].replace(/\D/g, '');
+      if (/^(?:\d{9}|\d{14})$/.test(digits)) foundIds.push(digits);
+    }
+    // On the Cerfa, the identifier is often written under its printed label,
+    // on the same line as the former owner's name, without repeating "SIRET".
+    if (!foundIds.length) {
+      for (const row of block) {
+        const match = /(?:^|\s)(\d{14}|\d{3}[ .]\d{3}[ .]\d{3}[ .]\d{5}|\d{9})\s*$/.exec(row);
+        if (match && /\p{L}{2}/u.test(row.slice(0, match.index))) foundIds.push(match[1].replace(/\D/g, ''));
+      }
+    }
+    const uniqueIds = [...new Set(foundIds)];
+    // A SIREN and a SIRET of the same company are compatible; keep the SIRET.
+    const selected = uniqueIds.length === 2
+      ? uniqueIds.find(id => id.length === 14 && uniqueIds.some(other => other.length === 9 && id.startsWith(other)))
+      : undefined;
+    const companyIds = selected ? [selected] : uniqueIds;
+    ids.push(...companyIds);
+
+    let type: string | null = null;
+    if (moraleChecked !== physiqueChecked) type = moraleChecked ? 'MORALE' : 'PHYSIQUE';
+    else if (!moraleChecked && !physiqueChecked) {
+      type = companyIds.length ? 'MORALE' : classifyPersonType(identity, { civilityFound: civility });
+    }
+    if (identity) identities.push(identity);
+    if (type) types.push(type);
+  }
+  const conflicts: string[] = [];
+  const unique = (key: string, values: string[]) => {
+    const distinct = [...new Set(values.map(value => normalize(tidy(value))))];
+    if (distinct.length > 1) { conflicts.push(key); return undefined; }
+    return values[0];
+  };
+  return {
+    identity: unique('holderIdentity', identities),
+    type: unique('holderPersonType', types) as 'PHYSIQUE' | 'MORALE' | undefined,
+    siret: unique('holderSiret', ids),
+    conflicts,
+  };
+}
+
 export function extractDocumentFields(text: string, role: DocumentRole = 'unknown', engineConfidence = 75): DocumentExtraction {
   let lines = linesOf(text);
   // Preserve complete explicit supplier labels before the ordinary loose-label
@@ -486,6 +600,26 @@ export function extractDocumentFields(text: string, role: DocumentRole = 'unknow
         putProvider('holderBirthDepartment',[...labelled(providerLines,[/^DEPARTEMENT DE NAISSANCE\s*[:|=-]\s*/]),...places.map(value=>value.match(/\((\d{2,3}|2[AB])\)\s*$/i)?.[1]).filter((v):v is string=>!!v)],departmentCode);
         putProvider('holderBirthCountry',labelled(providerLines,[/^PAYS DE NAISSANCE\s*[:|=-]\s*/]),personalName);
       }
+    }
+  }
+  if (type === 'sale' && confidence >= 65) {
+    const former = saleFormerOwner(text);
+    if (former.identity) {
+      put('holderIdentity', [former.identity]);
+      putProvider('holderIdentity', [former.identity]);
+    }
+    if (former.type) putProvider('holderPersonType', [former.type]);
+    if (former.siret) putProvider('holderSiret', [former.siret]);
+    for (const key of former.conflicts) {
+      providerConflicts.push(key);
+      providerConfidence[key] = confidence;
+      delete providerFields[key];
+      if (key === 'holderIdentity') {
+        conflicts.push(key);
+        fieldConfidence[key] = confidence;
+        delete fields[key];
+      }
+      warnings.push('Informations fournisseur contradictoires pour ' + key + ' : confirmation nécessaire.');
     }
   }
   // Keep already-validated facts that a narrow service schema may omit. These

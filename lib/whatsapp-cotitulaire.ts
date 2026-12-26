@@ -29,7 +29,10 @@ const EXPLICIT_PRESENT = /^(?:avec(?: (?:un |une )?(?:co[- ]?titulaire)(?: (?:pa
 
 /** Classify an incoming WhatsApp text or media caption for co-holder intent. */
 export function coHolderTextSignal(input: string): CoHolderTextSignal {
-  const text = fold(input || '');
+  const text = fold(input || '')
+    .replace(/\b(?:nom|identite|signature)\s+(?:du|de la|des|du ou des)\s+co[- ]?titulaires?\s+eventuel(?:le)?s?\b/g, ' ')
+    .replace(/\bco[- ]?titulaires?\s+eventuel(?:le)?s?\b/g, ' ')
+    .replace(/\b(?:le cas echeant|si applicable)\s*[:,-]?\s*co[- ]?titulaires?\b/g, ' ');
   if (!text) return 'none';
   if (QUESTION.test(text)) return 'doubt';
   const negated = NEGATION.test(text);
@@ -71,6 +74,28 @@ function isSale(file: CoHolderFile): boolean {
 
 const TWO_NAMES = /\s(?:et|&)\s|\s\/\s|\s\+\s/i;
 
+function saleNameTokens(name: string): string[] {
+  const cleaned = fold(name)
+    .replace(/^(?:m\.?|mr\.?|mme\.?|mlle\.?|monsieur|madame|mademoiselle)\s+/u, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  return [...new Set(cleaned.split(' ').filter(Boolean))];
+}
+
+function isPrintedSaleLabel(name: string): boolean {
+  const value = fold(name);
+  return /^(?:m\.?|mr\.?|monsieur)\s*(?:\/|ou)\s*(?:mme\.?|madame)$/.test(value) ||
+    /^(?:nom,?\s*)?nom d'usage le cas echeant et prenom ou raison sociale$/.test(value) ||
+    /^(?:je soussigne\(e\),?|raison sociale|nom ou raison sociale|nouveau proprietaire|ancien proprietaire)$/.test(value);
+}
+
+function sameSaleBuyer(a: string[], b: string[]): boolean {
+  const [small, large] = a.length <= b.length ? [a, b] : [b, a];
+  // Order may differ between documents; a partial reading or additional given
+  // names still describe the same buyer when every token is shared.
+  return small.every(token => large.includes(token));
+}
+
 export type CoHolderEvidence = {
   files: CoHolderFile[];
   values: Record<string, string>;
@@ -88,26 +113,37 @@ export function coHolderDoubtFromEvidence(evidence: CoHolderEvidence): boolean {
   if (buyerIds.length >= 2 && identities.size === 0) {
     // Unreadable IDs cannot prove a second person; fall through to other signals.
   }
-  // Two distinct buyer names on the cession.
-  const saleNames = new Set<string>();
+  // Two distinct buyer names on the cession. A split surname/given name and
+  // the full name of the same buyer are two representations of one person.
+  const saleNames: string[][] = [];
+  const addSaleName = (name: string): boolean => {
+    if (!name.trim()) return true;
+    if (isPrintedSaleLabel(name)) return true;
+    if (TWO_NAMES.test(name)) return false;
+    const tokens = saleNameTokens(name);
+    if (tokens.length) saleNames.push(tokens);
+    return true;
+  };
   for (const file of files.filter(isSale)) {
     const extraction = plain(file.extraction);
     const provider = plain(extraction.providerFields);
     const fields = plain(extraction.fields);
     const conflicts = Array.isArray(extraction.providerConflicts) ? extraction.providerConflicts : [];
     if (conflicts.includes('saleBuyerFullName')) return true;
-    const full = str(provider.saleBuyerFullName);
-    if (full && TWO_NAMES.test(full)) return true;
-    const last = str(fields.buyerLastName), first = str(fields.buyerFirstName);
-    if (last || first) saleNames.add(comparableText(last + '|' + first));
+    const last = str(fields.buyerLastName) || str(provider.buyerLastName);
+    const first = str(fields.buyerFirstName) || str(provider.buyerFirstName);
+    const names = [[last, first].filter(Boolean).join(' '), str(provider.saleBuyerFullName)];
     for (const item of Array.isArray(extraction.saleIdentityEvidence) ? extraction.saleIdentityEvidence : []) {
       const e = plain(item);
-      const name = str(e.fullName) || [str(e.buyerLastName), str(e.buyerFirstName)].filter(Boolean).join(' ');
-      if (name && TWO_NAMES.test(name)) return true;
-      if (name) saleNames.add(comparableText(name));
+      names.push([str(e.buyerLastName), str(e.buyerFirstName)].filter(Boolean).join(' '), str(e.fullName));
+    }
+    for (const name of names) if (!addSaleName(name)) return true;
+  }
+  for (let i = 0; i < saleNames.length; i++) {
+    for (let j = i + 1; j < saleNames.length; j++) {
+      if (!sameSaleBuyer(saleNames[i], saleNames[j])) return true;
     }
   }
-  if (saleNames.size >= 2) return true;
   // Co-holder identity already read somewhere.
   const merged = { ...evidence.values, ...evidence.answers };
   if (Object.entries(merged).some(([key, value]) => /^coti[A-Z]/.test(key) && !!str(value))) return true;

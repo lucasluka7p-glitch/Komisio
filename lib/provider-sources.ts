@@ -18,6 +18,7 @@ const REGISTRATION_AUTHORITY_KEYS = new Set([
   'holderIdentity',
   'holderAddress',
   'holderPersonType',
+  'holderSiret',
   'certificateIssueDate',
   'firstRegistration',
   'fiscalPower',
@@ -107,6 +108,51 @@ function isUsableValue(key: string, value: string): boolean {
   return true;
 }
 
+type SourceFile = {fieldKey?:string|null;extraction:unknown};
+const FORMER_OWNER_KEYS = ['holderIdentity','holderPersonType','holderSiret'] as const;
+const ownerTokens = (value:string) => comparable(value).split(/[^A-Z0-9]+/).filter(Boolean);
+function compatibleOwners(a:string,b:string):boolean {
+ const x=ownerTokens(a),y=ownerTokens(b);
+ const [small,large]=x.length<=y.length?[x,y]:[y,x];
+ return small.length>0&&small.every(token=>large.includes(token));
+}
+
+/** A reliable C.1 on the registration certificate wins over the former owner
+ * written on a sale certificate. The sale only completes missing information. */
+function prioritizeRegistrationOwner(files:SourceFile[]):SourceFile[] {
+ const shape=(file:SourceFile)=>(file.extraction||{}) as ExtractionShape;
+ const types=(file:SourceFile)=>Array.isArray(shape(file).documents)?shape(file).documents!.map(d=>d?.type||''):[];
+ const isReg=(file:SourceFile)=>file.fieldKey==='registration_certificate'||types(file).includes('registration');
+ const isSale=(file:SourceFile)=>!isReg(file)&&(file.fieldKey==='sale_certificate'||types(file).includes('sale'));
+ const confidence=(file:SourceFile,key:string)=>{
+  const e=shape(file),c=e.providerConfidence?.[key]??e.fieldConfidence?.[key]??e.confidence;
+  return typeof c==='number'&&Number.isFinite(c)?c:75;
+ };
+ const registrations=files.filter(file=>isReg(file)&&file.fieldKey!==supportingDocument.key);
+ const reliable=(file:SourceFile,key:string)=>{
+  const e=shape(file),value=e.providerFields?.[key];
+  return typeof value==='string'&&!!value.trim()&&confidence(file,key)>=90&&!e.providerConflicts?.includes(key);
+ };
+ const owners=registrations.filter(file=>reliable(file,'holderIdentity'));
+ if(!files.some(isSale)||(!owners.length&&!registrations.some(file=>FORMER_OWNER_KEYS.some(key=>reliable(file,key)))))return files;
+ return files.map(file=>{
+  if(!isSale(file))return file;
+  const e=shape(file);
+  const provider={...(e.providerFields||{})};
+  let conflicts=[...(e.providerConflicts||[])];
+  const saleOwner=provider.holderIdentity;
+  const differentOwner=!!saleOwner&&owners.length>0&&owners.every(reg=>!compatibleOwners(shape(reg).providerFields!.holderIdentity,saleOwner));
+  for(const key of FORMER_OWNER_KEYS){
+   const registrationProvides=registrations.some(reg=>reliable(reg,key));
+   if(registrationProvides||(differentOwner&&key!=='holderIdentity')){
+    delete provider[key];
+    conflicts=conflicts.filter(k=>k!==key);
+   }
+  }
+  return {...file,extraction:{...e,providerFields:provider,providerConflicts:conflicts}};
+ });
+}
+
 function applyProviderFiles(values:Record<string,string>,files:{fieldKey?:string|null;extraction:unknown}[],protectExisting:boolean){
  const candidates=new Map<string,CandidateEntry[]>();
  const conflictMaxScore=new Map<string,number>();
@@ -173,7 +219,7 @@ function applyProviderFiles(values:Record<string,string>,files:{fieldKey?:string
 }
 export function mergeProviderSources(fields:unknown,files:{fieldKey?:string|null;extraction:unknown}[],options?:{allowSupportingOverride?:boolean}){
  const values={...(fields as Record<string,string>)};
- const included=files.filter(includedDocument);
+ const included=prioritizeRegistrationOwner(files.filter(includedDocument));
  if(options?.allowSupportingOverride){
   applyProviderFiles(values,included,false);
   return values;

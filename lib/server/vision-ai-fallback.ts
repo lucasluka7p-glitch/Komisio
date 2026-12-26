@@ -155,6 +155,10 @@ type RawVisionPayload = {
   birthCountry?: string | null;
   saleDate?: string | null;
   saleBuyerFullName?: string | null;
+  saleMultipleBuyers?: boolean | null;
+  sellerIdentity?: string | null;
+  sellerPersonType?: string | null;
+  sellerSiret?: string | null;
   buyerLastName?: string | null;
   buyerFirstName?: string | null;
   buyerBirthDate?: string | null;
@@ -424,6 +428,8 @@ export function missingCriticalFieldsForDocument(
     if (!providerFields.saleBuyerFullName?.trim() && !fields.buyerLastName?.trim()) {
       missing.push("saleBuyerFullName");
     }
+    if (!providerFields.holderIdentity?.trim() && !fields.holderIdentity?.trim()) missing.push("holderIdentity");
+    if (!providerFields.holderPersonType?.trim()) missing.push("holderPersonType");
     return missing;
   }
 
@@ -542,6 +548,10 @@ function buildResponseSchema(
       buyerBirthDate: nullableString,
       buyerBirthPlace: nullableString,
       deliveryAddress: nullableString,
+      sellerIdentity: nullableString,
+      sellerPersonType: { type: "STRING", enum: ["PHYSIQUE", "MORALE"], nullable: true },
+      sellerSiret: nullableString,
+      saleMultipleBuyers: { type: "BOOLEAN", nullable: true },
     });
   }
 
@@ -575,10 +585,12 @@ function buildPrompt(targetType: "registration" | "identity" | "sale" | "unknown
   } else if (targetType === "sale") {
     sharedRules.push(
       "Document attendu : Certificat de cession (Cerfa 15776). Extraire plaque (registration), VIN (vin), date de cession (saleDate), nom complet de l'acquéreur (saleBuyerFullName), nom/prénom/naissance/adresse de l'acquéreur (section NOUVEAU PROPRIÉTAIRE uniquement, jamais le vendeur).",
+      "Sur un Certificat de cession (Cerfa 15776), la section « Ancien propriétaire » désigne l'ancien titulaire (équivalent C.1 de la carte grise). Extraire uniquement depuis cette section : sellerIdentity (raison sociale complète, ou nom et prénom d'un particulier, sans civilité), sellerPersonType (MORALE si la case « Personne morale » est cochée ; PHYSIQUE si la case « Personne physique ou entreprise individuelle » est cochée ; si aucune case n'est lisible, MORALE pour une société, entreprise, commerce, association ou établissement, ou si un SIRET/SIREN ou un tampon commercial de l'ancien propriétaire est visible), sellerSiret (SIRET 14 chiffres ou SIREN 9 chiffres réellement inscrit dans la case de l'ancien propriétaire ou sur son tampon, chiffres uniquement). Ne jamais attribuer à l'ancien propriétaire les informations du nouveau propriétaire, et inversement. Les libellés imprimés vides ne sont pas des valeurs. saleMultipleBuyers : true uniquement si la section « Nouveau propriétaire » indique clairement plusieurs acquéreurs distincts ou un cotitulaire ; false si un seul acquéreur est lisible ; null si incertain. Ignorer les libellés génériques imprimés du formulaire.",
     );
   } else {
     sharedRules.push(
       "Identifie d'abord documentType ('registration' pour carte grise, 'identity' pour CNI/passeport/permis, 'sale' pour certificat de cession, 'other' sinon) puis remplis uniquement les champs lisibles correspondants et null pour tout le reste.",
+      "Sur un Certificat de cession (Cerfa 15776), la section « Ancien propriétaire » désigne l'ancien titulaire (équivalent C.1 de la carte grise). Extraire uniquement depuis cette section : sellerIdentity (raison sociale complète, ou nom et prénom d'un particulier, sans civilité), sellerPersonType (MORALE si la case « Personne morale » est cochée ; PHYSIQUE si la case « Personne physique ou entreprise individuelle » est cochée ; si aucune case n'est lisible, MORALE pour une société, entreprise, commerce, association ou établissement, ou si un SIRET/SIREN ou un tampon commercial de l'ancien propriétaire est visible), sellerSiret (SIRET 14 chiffres ou SIREN 9 chiffres réellement inscrit dans la case de l'ancien propriétaire ou sur son tampon, chiffres uniquement). Ne jamais attribuer à l'ancien propriétaire les informations du nouveau propriétaire, et inversement. Les libellés imprimés vides ne sont pas des valeurs. saleMultipleBuyers : true uniquement si la section « Nouveau propriétaire » indique clairement plusieurs acquéreurs distincts ou un cotitulaire ; false si un seul acquéreur est lisible ; null si incertain. Ignorer les libellés génériques imprimés du formulaire.",
     );
   }
 
@@ -1008,7 +1020,14 @@ function mapAndValidateVisionPayload(
     if (saleDate) {
       fields.saleDate = saleDate;
     }
-    const fullName = validatePersonalName(payload.saleBuyerFullName);
+    let fullName = validatePersonalName(payload.saleBuyerFullName);
+    if (!fullName && typeof payload.saleBuyerFullName === "string") {
+      const parts = tidy(payload.saleBuyerFullName).split(/\s*(?:&|\+|\/|;)\s*/);
+      const validatedParts = parts.map(part => validatePersonalName(part));
+      if (parts.length === 2 && validatedParts.every((part): part is string => !!part && !/^(?:M|MR|MME|MLLE|MONSIEUR|MADAME|MADEMOISELLE)$/i.test(part))) {
+        fullName = validatedParts.join(" et ");
+      }
+    }
     if (fullName) {
       providerFields.saleBuyerFullName = fullName;
     }
@@ -1039,6 +1058,28 @@ function mapAndValidateVisionPayload(
       fields.deliveryAddress = deliveryAddress;
       providerFields.deliveryAddress = deliveryAddress;
     }
+    const sellerRaw = payload.sellerIdentity ?? payload.holderIdentity;
+    const sellerClean = typeof sellerRaw === "string" ? tidy(sellerRaw) : "";
+    const sellerLabel = /^(?:ANCIEN PROPRIETAIRE|NOUVEAU PROPRIETAIRE|JE SOUSSIGNE.*|NOM,? NOM D'USAGE.*|RAISON SOCIALE|PERSONNE MORALE|PERSONNE PHYSIQUE.*)$/i.test(normalizeUpper(sellerClean));
+    const seller = sellerClean && !sellerLabel && !/[<>{}]|https?:/i.test(sellerClean) ? validateHolderIdentity(sellerClean) : null;
+    const sellerIdRaw = payload.sellerSiret ?? payload.holderSiret;
+    const sellerId =
+      typeof sellerIdRaw === "string" && /^[\d\s.\-]+$/.test(sellerIdRaw.trim())
+        ? validateCompanyIdentifier(sellerIdRaw)
+        : null;
+    const sellerExplicit = payload.sellerPersonType ?? payload.holderPersonType;
+    let sellerType: "PHYSIQUE" | "MORALE" | undefined =
+      sellerExplicit === "PHYSIQUE" || sellerExplicit === "MORALE" ? sellerExplicit : undefined;
+    if (!sellerType) {
+      if (sellerId) sellerType = "MORALE";
+      else sellerType = seller?.inferredPersonType;
+    }
+    if (seller) {
+      fields.holderIdentity = seller.value;
+      providerFields.holderIdentity = seller.value;
+    }
+    if (sellerType) providerFields.holderPersonType = sellerType;
+    if (sellerId) providerFields.holderSiret = sellerId;
     return { documentType: "sale", fields, providerFields };
   }
 
@@ -1368,7 +1409,20 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       idRole,
       reclassifiedTo === "address",
     );
-    const { merged, filledKeys } = mergeWithLocalExtraction(options.localResult, validated, mode);
+    const visionMerge = mergeWithLocalExtraction(options.localResult, validated, mode);
+    const filledKeys = visionMerge.filledKeys;
+    const multipleBuyers = validated.documentType === "sale" && parsedPayload.saleMultipleBuyers === true;
+    const merged = multipleBuyers ? { ...visionMerge.merged } : visionMerge.merged;
+    if (multipleBuyers) {
+      // Persist a real multi-buyer signal using the existing co-holder conflict.
+      merged.providerFields = { ...(merged.providerFields || {}) };
+      merged.providerConflicts = [...new Set([...(merged.providerConflicts || []), "saleBuyerFullName"])];
+      merged.providerConfidence = {
+        ...(merged.providerConfidence || {}),
+        saleBuyerFullName: always ? VISION_AI_ALWAYS_FIELD_CONFIDENCE : VISION_AI_MAX_CONFIDENCE,
+      };
+      if (!filledKeys.includes("saleBuyerFullName")) filledKeys.push("saleBuyerFullName");
+    }
 
     let finalExtraction = merged;
     let reclassification: { from: string; to: string } | undefined;
