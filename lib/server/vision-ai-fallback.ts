@@ -1,4 +1,5 @@
 import { geminiGenerationConfig } from "./gemini-generation-config";
+import { supplementGeminiFirst, type GeminiFirstFallbackReason, type ValidatedVision } from "./gemini-first";
 import { createSign } from "node:crypto";
 import type { DocumentExtraction, DocumentRole, DocumentType } from "../document-extraction";
 import { isSupportingDocumentSource } from "../document-prefill";
@@ -61,6 +62,10 @@ export type VisionAiFallbackLog = {
   filledKeys: string[];
   errorCode?: string;
   mode: VisionAiMode;
+  strategy?: "gemini_first" | "local_first";
+  localOcrSkipped?: boolean;
+  localOcrFallbackReason?: GeminiFirstFallbackReason | null;
+  totalLatencyMs?: number;
   reclassifiedFrom?: string;
   reclassifiedTo?: string;
 };
@@ -75,6 +80,7 @@ export type VisionAiFallbackOptions = {
   draftVisionAiCalls?: number;
   sourceFieldKey?: string | null;
   localOnly?: boolean;
+  geminiFirst?: boolean;
   ocrStatus?: "DONE" | "MANUAL_REQUIRED";
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
@@ -93,6 +99,8 @@ export type VisionAiFallbackResult = {
   mode: VisionAiMode;
   reclassifiedFrom?: string;
   reclassifiedTo?: string;
+  geminiValidated?: ValidatedVision;
+  requiresLocalOcr?: "special_document" | "multiple_documents";
 };
 
 type ServiceAccountCredentials = {
@@ -165,6 +173,9 @@ type RawVisionPayload = {
   buyerBirthPlace?: string | null;
   deliveryAddress?: string | null;
   detectedDocumentKind?: string | null;
+  supplementaryLines?: string[] | null;
+  specialDocument?: boolean | null;
+  multipleDocuments?: boolean | null;
 };
 
 const draftCallCounts = new Map<string, { count: number; updatedAt: number }>();
@@ -242,6 +253,25 @@ function parseServiceAccountJson(raw: string | undefined): ServiceAccountCredent
     }
   }
   return null;
+}
+
+/** Gemini-first is limited to the enabled always mode with usable credentials and remaining quota. */
+export function isGeminiFirstEligible(options: {
+  localOnly?: boolean;
+  draftId?: string | null;
+  draftVisionAiCalls?: number;
+  env?: Record<string, string | undefined>;
+}): boolean {
+  if (options.localOnly) return false;
+  const config = resolveVisionAiConfig(options.env ?? process.env);
+  if (!config.enabled || config.mode !== "always" || "configError" in config) return false;
+  if (options.draftId && getDraftVisionAiCallCount(options.draftId, options.draftVisionAiCalls ?? 0) >= config.maxCallsPerDraft)
+    return false;
+  return true;
+}
+
+export function geminiFirstIdentityRole(role?: DocumentRole, identityRole?: DocumentRole, sourceFieldKey?: string | null): DocumentRole {
+  return effectiveIdentityRole(role, identityRole, sourceFieldKey);
 }
 
 export function resolveVisionAiConfig(env: Record<string, string | undefined> = process.env): ResolvedConfig {
@@ -1325,14 +1355,16 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
         {
           role: "user",
           parts: [
-            { text: buildPrompt(requestTargetType, always) },
+            { text: buildPrompt(requestTargetType, always) + (options.geminiFirst ? GEMINI_FIRST_PROMPT : "") },
             { inlineData: { mimeType: options.mimeType, data: base64Data } },
           ],
         },
       ],
       generationConfig: geminiGenerationConfig(config.model, {
         responseMimeType: "application/json",
-        responseSchema: buildResponseSchema(requestTargetType, always),
+        responseSchema: options.geminiFirst
+          ? addGeminiFirstSchema(buildResponseSchema(requestTargetType, always))
+          : buildResponseSchema(requestTargetType, always),
       }),
     };
 
@@ -1441,6 +1473,30 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       }
     }
 
+    if (options.geminiFirst) {
+      const supplemented = supplementGeminiFirst(validated, parsedPayload.supplementaryLines, idRole);
+      const captured: ValidatedVision = { ...supplemented, ...(multipleBuyers ? { multipleBuyers: true } : {}) };
+      const combined = mergeGeminiFirstData(options.localResult, captured);
+      const requiresLocalOcr = parsedPayload.specialDocument === true
+        ? "special_document" as const
+        : parsedPayload.multipleDocuments === true ? "multiple_documents" as const : undefined;
+      const hasData = Object.keys(captured.fields).length > 0 || Object.keys(captured.providerFields).length > 0;
+      if (!hasData && !multipleBuyers) {
+        const res = emit("no_gain", triggerEval.reason, [], validated.documentType);
+        return { ...res, ...(requiresLocalOcr ? { requiresLocalOcr } : {}) };
+      }
+      const extraction = { ...combined.extraction };
+      if (reclassifiedTo) extraction.documentType = reclassifiedTo;
+      const res = emit("filled", triggerEval.reason, combined.filledKeys, extraction.documentType, undefined, reclassification);
+      return {
+        ...res,
+        extraction,
+        used: true,
+        geminiValidated: captured,
+        ...(requiresLocalOcr ? { requiresLocalOcr } : {}),
+      };
+    }
+
     if (!filledKeys.length && !reclassification) {
       return emit("no_gain", triggerEval.reason, [], validated.documentType);
     }
@@ -1466,4 +1522,102 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
   } finally {
     clearTimeout(timer);
   }
+}
+
+const GEMINI_FIRST_PROMPT = [
+  "",
+  "supplementaryLines : recopier uniquement les lignes supplémentaires clairement visibles suivantes, sans rien inventer.",
+  "Sur une carte grise : C.4.1 (nombre de cotitulaires) et caractéristiques techniques D.1, D.2, D.3, J, J.1, J.2, J.3, P.1, P.2, P.3, F.1, F.2, F.3, G, G.1, S.1, S.2, K, U.1, U.2, V.7, au format 'CODE: valeur', une par ligne.",
+  "Sur une carte grise ou une pièce d'identité : recopier aussi exactement chaque ligne de la zone MRZ si elle est visible. Sinon, liste vide.",
+  "specialDocument : true pour un certificat provisoire WW, une déclaration d'achat, une fiche d'identification du véhicule, un contrôle technique, une demande de certificat d'immatriculation, un accusé d'enregistrement de cession ou un écran de démarche SIV ; false sinon.",
+  "multipleDocuments : true si le fichier contient plusieurs pièces différentes (par exemple carte grise et pièce d'identité, ou plusieurs véhicules ou personnes dans des pièces distinctes) ; false sinon.",
+].join("\n");
+
+function addGeminiFirstSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...schema,
+    properties: {
+      ...(schema.properties as Record<string, unknown>),
+      supplementaryLines: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
+      specialDocument: { type: "BOOLEAN", nullable: true },
+      multipleDocuments: { type: "BOOLEAN", nullable: true },
+    },
+  };
+}
+
+function mergeGeminiFirstData(
+  local: DocumentExtraction,
+  validated: ValidatedVision,
+): { extraction: DocumentExtraction; filledKeys: string[] } {
+  const base = mergeWithLocalExtraction(local, validated, "always");
+  const extraction: DocumentExtraction = {
+    ...base.merged,
+    fields: { ...base.merged.fields },
+    fieldConfidence: { ...base.merged.fieldConfidence },
+    conflicts: [...(base.merged.conflicts || [])],
+  };
+  const filled = new Set(base.filledKeys);
+  const providerFields = { ...(base.merged.providerFields || {}) };
+  const providerConfidence = { ...(base.merged.providerConfidence || {}) };
+  const providerConflicts = new Set(base.merged.providerConflicts || []);
+
+  for (const key of Object.keys(validated.checkedFields || {})) {
+    const value = validated.fields[key];
+    if (!value) continue;
+    if (local.fields[key] && (local.fieldConfidence[key] ?? 0) >= 99) continue;
+    extraction.fields[key] = value;
+    extraction.fieldConfidence[key] = 99;
+    extraction.conflicts = extraction.conflicts!.filter(item => item !== key);
+    filled.add(key);
+  }
+  for (const key of Object.keys(validated.checkedProviderFields || {})) {
+    const value = validated.providerFields[key];
+    if (!value) continue;
+    if (local.providerFields?.[key] && (local.providerConfidence?.[key] ?? 0) >= 99) continue;
+    providerFields[key] = value;
+    providerConfidence[key] = 99;
+    providerConflicts.delete(key);
+    filled.add(key);
+  }
+  if (validated.multipleBuyers) {
+    providerConflicts.add("saleBuyerFullName");
+    providerConfidence.saleBuyerFullName = VISION_AI_ALWAYS_FIELD_CONFIDENCE;
+    filled.add("saleBuyerFullName");
+  }
+  if (Object.keys(providerFields).length || providerConflicts.size) {
+    extraction.providerFields = providerFields;
+    extraction.providerConfidence = providerConfidence;
+    extraction.providerConflicts = [...providerConflicts];
+  }
+  if (extraction.documentType === "unknown") extraction.documentType = validated.documentType;
+  if (filled.size) {
+    extraction.confidence = Math.max(local.confidence ?? 0, 82);
+    extraction.warnings = [...new Set([
+      ...extraction.warnings,
+      "Lecture complémentaire assistée : valeurs à vérifier avant validation.",
+    ])];
+  }
+  return { extraction, filledKeys: [...filled] };
+}
+
+/** Reuse the first Gemini response after local OCR; never performs another API call. */
+export function mergeGeminiFirstWithLocal(
+  local: DocumentExtraction,
+  first: VisionAiFallbackResult,
+): { extraction: DocumentExtraction; used: boolean } {
+  const validated = first.geminiValidated;
+  if (!validated) return { extraction: local, used: false };
+  // Specialized local classifications must not be overwritten by a generic Gemini reading.
+  if (["provisional_registration", "registration_request", "purchase_declaration", "vehicle_record"].includes(local.documentType))
+    return { extraction: local, used: false };
+  if (first.requiresLocalOcr) {
+    const localHasData = Object.keys(local.fields).length > 0 || Object.keys(local.providerFields || {}).length > 0;
+    if (localHasData || local.documentType !== "unknown") return { extraction: local, used: false };
+  }
+  const merged = mergeGeminiFirstData(local, validated);
+  return { extraction: merged.extraction, used: true };
+}
+
+export function writeVisionAiLog(entry: VisionAiFallbackLog): void {
+  defaultLogger(entry);
 }

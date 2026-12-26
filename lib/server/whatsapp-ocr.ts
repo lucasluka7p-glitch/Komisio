@@ -19,7 +19,7 @@ export function ocrContext(service: Service, fieldKey?: string | null) {
   const role: DocumentRole = fieldKey === 'registration_certificate' ? 'registration' : ['buyer_identity', 'holder_identity', 'requester_identity'].includes(fieldKey || '') ? fieldKey as DocumentRole : 'unknown';
   return { role, identityRole, key: service.id + ':' + role + ':' + identityRole, definitions };
 }
-export async function analyzeWhatsAppFile(draftId: string | null, service: Service, bytes: Uint8Array, mimeType: string, fileName: string, hint?: string | null, run?: string, localOnly=false) {
+export async function analyzeWhatsAppFile(draftId: string | null, service: Service, bytes: Uint8Array, mimeType: string, fileName: string, hint?: string | null, run?: string, localOnly=false, preliminaryGeminiFirst=false) {
   const started=Date.now();
   const context = ocrContext(service, hint), digest = createHash('sha256').update(bytes).digest('hex');
   const cached = draftId && await db.whatsAppFile.findFirst({ where: { draftId, fieldKey:{not:excludedDocument.key}, ocrStatus: { in: ['DONE', 'MANUAL_REQUIRED'] }, AND: [{ extraction: { path: ['completed'], equals: true } }, { extraction: { path: ['version'], equals: OCR_VERSION } }, { extraction: { path: ['digest'], equals: digest } }, { extraction: { path: ['context'], equals: context.key } }, ...(run ? [{ extraction: { path: ['run'], equals: run } }] : [])] } });
@@ -32,7 +32,7 @@ export async function analyzeWhatsAppFile(draftId: string | null, service: Servi
       const values=(current?.fields||{}) as Record<string,string>;
       const fieldsComplete=!!current&&z.array(fieldDefinition).parse(service.fields).every(field=>!field.required||!!values[field.key]?.trim())&&context.definitions.every(def=>!def.required||current.files.some(file=>documentMatches(def,file)));
       const draftVisionAiCalls=(current?.files||[]).filter(file=>Boolean((file.extraction as Prisma.JsonObject|null)?.visionAiFallbackUsed)).length;
-      const result = await extractDocument(bytes, mimeType, fileName, {...context,fieldsComplete,localOnly,draftId,draftVisionAiCalls,sourceFieldKey:hint??null});
+      const result = await extractDocument(bytes, mimeType, fileName, {...context,fieldsComplete,localOnly,draftId,draftVisionAiCalls,sourceFieldKey:hint??null,...(preliminaryGeminiFirst?{preliminaryGeminiFirst:true}:{})});
       completed = result.completed; visionAiFallbackUsed = result.engine === 'vision-ai-fallback';
       console.info(JSON.stringify({ event: 'document_ocr', engine: result.engine, pages: result.pagesProcessed, fields: Object.keys(result.fields).length, confidence: result.confidence,durationMs:Date.now()-started }));
       fields = result.fields; conflicts = result.conflicts || []; warnings = result.warnings; documents = result.documents;

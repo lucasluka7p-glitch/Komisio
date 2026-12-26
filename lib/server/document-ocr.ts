@@ -9,7 +9,8 @@ import { visionAvailable, readVisionImage, VisionReadError } from './vision-ocr'
 import {checkOcrPreprocessing,measureTilt,prepareOcrImage} from './ocr-image';
 import {measureMemoryOperation} from './memory-telemetry';
 import { visionTextLayout, type VisionLine } from '../vision-layout';
-import { applyVisionAiFallback } from './vision-ai-fallback';
+import { applyVisionAiFallback, geminiFirstIdentityRole, isGeminiFirstEligible, mergeGeminiFirstWithLocal, resolveVisionAiConfig, getDraftVisionAiCallCount, writeVisionAiLog, type VisionAiFallbackLog, type VisionAiFallbackResult } from './vision-ai-fallback';
+import { geminiFirstFallbackReason, SPECIAL_DOCUMENT_TYPES, type GeminiFirstFallbackReason } from './gemini-first';
 
 const MAX_PIXELS = 20_000_000;
 const MAX_SIDE = 7000;
@@ -168,19 +169,43 @@ export function restorePrintedSpaces(value: string, text: string): string | null
 }
 export type OcrDocument = DocumentExtraction & { page: number };
 export type OcrResult = DocumentExtraction & { engine: 'tesseract-local' | 'hybrid-local' | 'vision-ai-fallback'; pagesProcessed: number; documents: OcrDocument[]; completed: boolean };
-export async function extractDocument(bytes: Uint8Array, mimeType: string, _filename?: string, options: { role?: DocumentRole; identityRole?: DocumentRole; fieldsComplete?: boolean; localOnly?: boolean; draftId?: string | null; draftVisionAiCalls?: number; sourceFieldKey?: string | null } = {}): Promise<OcrResult> {
+export async function extractDocument(bytes: Uint8Array, mimeType: string, _filename?: string, options: { role?: DocumentRole; identityRole?: DocumentRole; fieldsComplete?: boolean; localOnly?: boolean; draftId?: string | null; draftVisionAiCalls?: number; sourceFieldKey?: string | null; preliminaryGeminiFirst?: boolean } = {}): Promise<OcrResult> {
   if (!bytes.byteLength || bytes.byteLength > MAX_FILE_BYTES) throw new HttpError(413, 'Pièce vide ou trop volumineuse : maximum 10 Mo.');
   const actualMime = fileMime(bytes);
   if (!actualMime || actualMime !== mimeType || !['image/jpeg', 'image/png', 'application/pdf'].includes(actualMime)) throw new HttpError(400, 'Lecture automatique : formats acceptés PDF, JPEG et PNG valides.');
   if (actualMime !== 'application/pdf') checkedImage(bytes, actualMime);
-  const availability = await documentOcrAvailability();
-  if (!availability.available || (actualMime === 'application/pdf' && !availability.pdf)) throw new HttpError(503, availability.reason === 'disabled' ? 'La lecture automatique est désactivée.' : 'La lecture automatique locale est indisponible.');
+  const aiOptions = {
+    bytes,
+    mimeType: actualMime,
+    role: options.role,
+    identityRole: options.identityRole,
+    draftId: options.draftId,
+    draftVisionAiCalls: options.draftVisionAiCalls,
+    sourceFieldKey: options.sourceFieldKey,
+    localOnly: options.localOnly && !options.preliminaryGeminiFirst,
+  };
+  if (process.env.WHATSAPP_OCR_ENABLED !== 'true') throw new HttpError(503, 'La lecture automatique est désactivée.');
+  const firstEligible = isGeminiFirstEligible(aiOptions);
+  let availability!: Availability;
+  let availabilityError: HttpError | null = null;
+  const loadAvailability = async () => {
+    if (availability) return;
+    availability = await documentOcrAvailability();
+    if (!availability.available || (actualMime === 'application/pdf' && !availability.pdf))
+      availabilityError = new HttpError(503, availability.reason === 'disabled' ? 'La lecture automatique est désactivée.' : 'La lecture automatique locale est indisponible.');
+  };
+  if (!firstEligible) {
+    await loadAvailability();
+    if (availabilityError) throw availabilityError;
+  }
   return measureMemoryOperation(
     'ocr_extract_document',
     { mimeCategory: actualMime === 'application/pdf' ? 'pdf' : 'image', inputBytes: bytes.byteLength },
     async () => {
   const directory = await mkdtemp(join(tmpdir(), 'komisio-ocr-'));
-  const deadline = Date.now() + TOTAL_MS;
+  const startedAt = Date.now();
+  let deadline = Date.now() + TOTAL_MS;
+  let localOcrRan = false;
   const warnings: string[] = [], documents: OcrDocument[] = [];
   let visionUsed = false, interrupted = false;
   const run = async (command: string, args: string[], budget = PROCESS_MS) => {
@@ -197,6 +222,7 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
   };
   const useful = (value: DocumentExtraction) => new Set([...Object.keys(value.fields),...Object.keys(value.providerFields||{})]).size;
   async function readImage(path: string, page: number, budget = IMAGE_MS) {
+    localOcrRan = true;
     const imageDeadline = Math.min(deadline, Date.now() + budget);
     const imageRun = (command: string, args: string[], budget = PROCESS_MS) => {
       const remaining = imageDeadline - Date.now();
@@ -380,51 +406,22 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
     documents.push({ ...value, page });
   }
   let pagesProcessed = 0;
-  try {
-    const input = join(directory, actualMime === 'application/pdf' ? 'document.pdf' : actualMime === 'image/png' ? 'document.png' : 'document.jpg');
-    await writeFile(input, bytes, { mode: 0o600 });
-    if (actualMime === 'application/pdf') {
-      const info = await run('pdfinfo', [input]);
-      const totalPages = Number(info.match(/^Pages:\s+(\d+)\s*$/m)?.[1]);
-      if (!Number.isSafeInteger(totalPages) || totalPages < 1) throw new HttpError(400, 'PDF illisible.');
-      if (totalPages > MAX_PAGES) warnings.push('Le PDF contient ' + totalPages + ' pages. Seules les ' + MAX_PAGES + ' premières ont été lues automatiquement.');
-      // Read every text layer before spending the budget on expensive scans.
-      // Keep direct observations even when rendering or OCR fails on the same page.
-      const scans: number[] = [];
-      const processed = new Set<number>();
-      for (let page = 1; page <= Math.min(totalPages, MAX_PAGES); page++) {
-        try {
-          const text = await run('pdftotext', ['-f', String(page), '-l', String(page), '-layout', '-nopgbrk', input, '-'], 3000);
-          const direct = parse(text, 90);
-          if (useful(direct) || direct.conflicts?.length || direct.providerConflicts?.length) {
-            documents.push({ ...direct, page });
-            processed.add(page);
-            if (text.trim().length >= 60 && useful(direct)) continue;
-          }
-        } catch { /* A missing or unreadable text layer can still be rendered. */ }
-        scans.push(page);
-      }
-      for (const [index, page] of scans.entries()) {
-        if (deadline - Date.now() < 1500) {
-          interrupted = true;
-          warnings.push('Temps de lecture atteint. Pages à vérifier : ' + scans.slice(index).join(', ') + '.');
-          break;
-        }
-        try {
-          const prefix = join(directory, 'page-' + page);
-          await run('pdftoppm', ['-f', String(page), '-l', String(page), '-scale-to', '2000', '-r', '150', '-singlefile', '-png', input, prefix]);
-          const png = await readFile(prefix + '.png'); checkedImage(png, 'image/png');
-          const share = Math.floor((deadline - Date.now()) / (scans.length - index));
-          await readImage(prefix + '.png', page, Math.min(IMAGE_MS, share));
-          processed.add(page);
-        } catch {
-          interrupted = true;
-          warnings.push('Page ' + page + ' : lecture incomplète. Les autres pages lisibles sont conservées.');
-        }
-      }
-      documents.sort((a,b) => a.page - b.page);
-      pagesProcessed = processed.size;
-    } else { await readImage(input, 1); pagesProcessed = 1; }
+  let first: VisionAiFallbackResult | undefined;
+  let firstLog: VisionAiFallbackLog | undefined;
+  let fallbackReason: GeminiFirstFallbackReason | null = null;
+  let firstLogWritten = false;
+  const flushFirstLog = () => {
+    if (!firstLog || firstLogWritten) return;
+    firstLogWritten = true;
+    writeVisionAiLog({
+      ...firstLog,
+      strategy: 'gemini_first',
+      localOcrSkipped: !localOcrRan,
+      localOcrFallbackReason: fallbackReason,
+      totalLatencyMs: Math.max(0, Date.now() - startedAt),
+    });
+  };
+  const combineLocal = () => {
     const identityAddress = options.identityRole === 'holder_identity' && documents.some(d => d.documentType === 'identity' && d.fields.holderAddress);
     const selected = identityAddress ? documents.map(d => {
       if (d.documentType !== 'registration') return d;
@@ -432,33 +429,184 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
       return { ...d, fields, conflicts: d.conflicts?.filter(key => key !== 'holderAddress') };
     }) : documents;
     const merged = mergeDocumentExtractions(selected);
-    const localCombined = { ...merged, warnings: [...new Set([...merged.warnings, ...warnings])], completed: !interrupted };
-    const visionFallback = await applyVisionAiFallback({
-      bytes,
-      mimeType: actualMime,
-      localResult: localCombined,
-      role: options.role,
-      identityRole: options.identityRole,
-      draftId: options.draftId,
-      draftVisionAiCalls: options.draftVisionAiCalls,
-      sourceFieldKey: options.sourceFieldKey,
-      localOnly: options.localOnly,
-    });
-    const finalExtraction = visionFallback.used ? visionFallback.extraction : localCombined;
-    const finalDocuments: OcrDocument[] = visionFallback.used
+    return { ...merged, warnings: [...new Set([...merged.warnings, ...warnings])], completed: !interrupted };
+  };
+  const finish = (extraction: DocumentExtraction, used: boolean): OcrResult => {
+    const finalDocuments: OcrDocument[] = used
       ? (documents.length
-          ? documents.map((doc, idx) => (idx === 0 ? { ...doc, ...finalExtraction } : doc))
-          : [{ ...finalExtraction, page: 1 }])
+          ? documents.map((doc, idx) => (idx === 0 ? { ...doc, ...extraction } : doc))
+          : [{ ...extraction, page: 1 }])
       : documents;
     return {
-      ...finalExtraction,
-      warnings: [...new Set([...finalExtraction.warnings, ...warnings])],
-      engine: visionFallback.used ? 'vision-ai-fallback' : visionUsed ? 'hybrid-local' : 'tesseract-local',
+      ...extraction,
+      warnings: [...new Set([...extraction.warnings, ...warnings])],
+      engine: used ? 'vision-ai-fallback' : visionUsed ? 'hybrid-local' : 'tesseract-local',
       pagesProcessed,
       documents: finalDocuments,
-      completed: !interrupted || visionFallback.used,
+      completed: !interrupted || used,
     };
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  };
+  try {
+    const input = join(directory, actualMime === 'application/pdf' ? 'document.pdf' : actualMime === 'image/png' ? 'document.png' : 'document.jpg');
+    await writeFile(input, bytes, { mode: 0o600 });
+    const scans: number[] = [];
+    const processed = new Set<number>();
+    let pdfError: unknown;
+    let pdfPages = 0;
+    if (actualMime === 'application/pdf') {
+      try {
+        const info = await run('pdfinfo', [input]);
+        const totalPages = Number(info.match(/^Pages:\s+(\d+)\s*$/m)?.[1]);
+        if (!Number.isSafeInteger(totalPages) || totalPages < 1) throw new HttpError(400, 'PDF illisible.');
+        pdfPages = Math.min(totalPages, MAX_PAGES);
+        if (totalPages > MAX_PAGES) warnings.push('Le PDF contient ' + totalPages + ' pages. Seules les ' + MAX_PAGES + ' premières ont été lues automatiquement.');
+        // Read every text layer before spending the budget on expensive scans.
+        // Keep direct observations even when rendering or OCR fails on the same page.
+        for (let page = 1; page <= pdfPages; page++) {
+          try {
+            const text = await run('pdftotext', ['-f', String(page), '-l', String(page), '-layout', '-nopgbrk', input, '-'], 3000);
+            const direct = parse(text, 90);
+            if (useful(direct) || direct.conflicts?.length || direct.providerConflicts?.length) {
+              documents.push({ ...direct, page });
+              processed.add(page);
+              if (text.trim().length >= 60 && useful(direct)) continue;
+            }
+          } catch { /* A missing or unreadable text layer can still be rendered. */ }
+          scans.push(page);
+        }
+      } catch (error) {
+        if (!firstEligible) throw error;
+        pdfError = error;
+      }
+    }
+
+    const nativeTypes = new Set(documents.map(d => d.documentType).filter(type => type !== 'unknown'));
+    const nativeNeedsLocal = documents.some(d => SPECIAL_DOCUMENT_TYPES.includes(d.documentType)) || nativeTypes.size > 1;
+    if (firstEligible && !nativeNeedsLocal) {
+      const native = combineLocal();
+      try {
+        first = await applyVisionAiFallback({
+          ...aiOptions,
+          localResult: native,
+          geminiFirst: true,
+          logger: entry => { firstLog = entry; },
+        });
+      } catch {
+        first = undefined;
+        fallbackReason = 'error';
+      }
+      // Give the local safety net its own full time budget.
+      deadline = Date.now() + TOTAL_MS;
+      if (first) {
+        if (first.outcome === 'timeout') fallbackReason = 'timeout';
+        else if (first.outcome === 'skipped_cap') fallbackReason = 'skipped_cap';
+        else if (first.outcome === 'error' || first.outcome === 'skipped_disabled') fallbackReason = 'error';
+        else if (first.requiresLocalOcr) fallbackReason = first.requiresLocalOcr;
+        else if (!first.used) fallbackReason = 'empty_result';
+        else fallbackReason = geminiFirstFallbackReason(
+          first.extraction,
+          geminiFirstIdentityRole(options.role, options.identityRole, options.sourceFieldKey),
+        );
+      }
+      const fullyNativePdf = actualMime === 'application/pdf' && !pdfError && scans.length === 0;
+      if (!fallbackReason && first?.used) {
+        pagesProcessed = actualMime === 'application/pdf' ? (pdfPages || 1) : 1;
+        flushFirstLog();
+        return finish(first.extraction, true);
+      }
+      if (fullyNativePdf) {
+        // Native text is already the complete local reading; no image OCR is needed.
+        pagesProcessed = processed.size;
+        const merged = first ? mergeGeminiFirstWithLocal(native, first) : { extraction: native, used: false };
+        flushFirstLog();
+        return finish(merged.extraction, merged.used);
+      }
+      if (!first) {
+        // An unexpected Gemini failure must still reach local OCR without another Gemini call.
+        first = {
+          extraction: native, used: false, outcome: 'error', triggeredReason: 'always_mode',
+          filledKeys: [], provider: 'none', model: resolveVisionAiConfig().model, mode: 'always',
+        };
+      }
+    }
+
+    if (firstEligible) {
+      try {
+        if (pdfError) throw pdfError;
+        await loadAvailability();
+        if (availabilityError) throw availabilityError;
+      } catch (error) {
+        if (first?.used) {
+          pagesProcessed = actualMime === 'application/pdf' ? processed.size : 1;
+          return finish(first.extraction, true);
+        }
+        throw error;
+      }
+    }
+
+    try {
+      if (actualMime === 'application/pdf') {
+        for (const [index, page] of scans.entries()) {
+          if (deadline - Date.now() < 1500) {
+            interrupted = true;
+            warnings.push('Temps de lecture atteint. Pages à vérifier : ' + scans.slice(index).join(', ') + '.');
+            break;
+          }
+          try {
+            const prefix = join(directory, 'page-' + page);
+            localOcrRan = true;
+            await run('pdftoppm', ['-f', String(page), '-l', String(page), '-scale-to', '2000', '-r', '150', '-singlefile', '-png', input, prefix]);
+            const png = await readFile(prefix + '.png'); checkedImage(png, 'image/png');
+            const share = Math.floor((deadline - Date.now()) / (scans.length - index));
+            await readImage(prefix + '.png', page, Math.min(IMAGE_MS, share));
+            processed.add(page);
+          } catch {
+            interrupted = true;
+            warnings.push('Page ' + page + ' : lecture incomplète. Les autres pages lisibles sont conservées.');
+          }
+        }
+        documents.sort((a,b) => a.page - b.page);
+        pagesProcessed = processed.size;
+      } else { await readImage(input, 1); pagesProcessed = 1; }
+    } catch (error) {
+      if (first?.used) {
+        pagesProcessed = actualMime === 'application/pdf' ? processed.size : 1;
+        return finish(first.extraction, true);
+      }
+      throw error;
+    }
+
+    const localCombined = combineLocal();
+    if (first) {
+      const merged = mergeGeminiFirstWithLocal(localCombined, first);
+      flushFirstLog();
+      return finish(merged.extraction, merged.used);
+    }
+
+    const config = resolveVisionAiConfig();
+    let initialFallbackReason: GeminiFirstFallbackReason | null = null;
+    if (!aiOptions.localOnly && config.enabled && config.mode === 'always') {
+      if (firstEligible && nativeNeedsLocal) initialFallbackReason = nativeTypes.size > 1 ? 'multiple_documents' : 'special_document';
+      else if ('configError' in config) initialFallbackReason = 'error';
+      else if (options.draftId && getDraftVisionAiCallCount(options.draftId, options.draftVisionAiCalls ?? 0) >= config.maxCallsPerDraft)
+        initialFallbackReason = 'skipped_cap';
+    }
+    const visionFallback = await applyVisionAiFallback({
+      ...aiOptions,
+      localResult: localCombined,
+      logger: entry => writeVisionAiLog({
+        ...entry,
+        strategy: 'local_first',
+        localOcrSkipped: !localOcrRan,
+        localOcrFallbackReason: initialFallbackReason,
+        totalLatencyMs: Math.max(0, Date.now() - startedAt),
+      }),
+    });
+    return finish(visionFallback.used ? visionFallback.extraction : localCombined, visionFallback.used);
+  } finally {
+    flushFirstLog();
+    await rm(directory, { recursive: true, force: true });
+  }
     },
     { extractResultMeta: (res) => ({ engine: res.engine, pagesProcessed: res.pagesProcessed, completed: res.completed }) },
   );

@@ -27,6 +27,7 @@ import { whatsappCommand, whatsappHelp, whatsappPhone, whatsappServiceHelp, what
 import { whatsappConfigured, whatsappTransport, downloadWhatsAppMedia, sendWhatsAppText } from './whatsapp-transport';
 import { whatsappDraftSummary, getWhatsAppDraft, editWhatsAppDraft } from './whatsapp-drafts';
 import { analyzeWhatsAppFile, reprocessWhatsAppFile, queueDraftReprocessing, extractionPriorities } from './whatsapp-ocr';
+import { isGeminiFirstEligible } from './vision-ai-fallback';
 import { OCR_VERSION, mergeOcrSuggestions, type OcrState } from '../document-prefill';
 import { fieldDefinition, documentDefinition } from './validation';
 import { queueAdmins } from './telegram';
@@ -681,7 +682,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
         const strongCaption=!!registrationPacket(caption)?.strong;
         if(!strongCaption&&(message.storageKey||message.mediaId)){
           const media=message.storageKey?{bytes:await loadFile(message.storageKey),mimeType:message.mimeType!}:await downloadWhatsAppMedia(message.mediaId!);
-          const preliminary=await analyzeWhatsAppFile(null,service,media.bytes,media.mimeType,message.fileName||'',null,undefined,true);
+          const preliminary=await analyzeWhatsAppFile(null,service,media.bytes,media.mimeType,message.fileName||'',null,undefined,true,isGeminiFirstEligible({}));
           if(preliminary.fields.registration&&preliminary.fields.vin){
             const types=(preliminary.extraction as {documents?:{type?:string}[]}).documents||[];
             provisional=types.length===1&&types[0].type==='provisional_registration';
