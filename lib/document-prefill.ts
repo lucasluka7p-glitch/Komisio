@@ -1,6 +1,6 @@
 import type { DocumentRole } from './document-extraction';
 import {includedDocument,supportingDocument} from './document-matching';
-import {differentBuyer,buyerKeys} from './buyer-evidence';
+import {differentBuyer,buyerKeys,withoutPreviousHolderBuyerFields} from './buyer-evidence';
 export const OCR_VERSION = 24;
 export function identityRoleForDocuments(keys: string[]): DocumentRole {
   const roles = keys.filter(key => ['buyer_identity', 'holder_identity', 'requester_identity'].includes(key));
@@ -91,7 +91,7 @@ export function rebuildOcrSuggestions(existing:Record<string,string>,state:OcrSt
  const fields={...existing};
  for(const [key,value] of Object.entries(state.automatic||{}))if(fields[key]===value)delete fields[key];
  let rebuilt={fields,state:{...state,automatic:{},priorities:{},conflicts:[]} as OcrState};
- const included = files.filter(includedDocument);
+ const included = withoutPreviousHolderBuyerFields(files.filter(includedDocument)).files;
  const ordered = [
    ...included.filter(file => !isSupportingDocumentSource(file.fieldKey)),
    ...included.filter(file => isSupportingDocumentSource(file.fieldKey)),

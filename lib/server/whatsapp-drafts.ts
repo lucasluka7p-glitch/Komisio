@@ -201,6 +201,10 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
       if(cancellation.status!=='CONFIRMED')throw new HttpError(409,cancellation.text+' Corrections conservées. Après confirmation du retrait, vérifiez puis validez à nouveau.');
     }
   }
+  // P1 : « valider » après affichage du récapitulatif vaut confirmation explicite des lectures VIN / C.1 signalées.
+  if(!automatic&&(view.provider as {criticalReadingConfirmationRequired?:boolean}|null)?.criticalReadingConfirmationRequired){
+    await db.whatsAppDraft.updateMany({where:{id,status:'OPEN',version},data:{ocrState:{...((current.ocrState||{}) as Prisma.JsonObject),criticalConflictsConfirmedVersion:version}}});
+  }
   const claimed = await db.whatsAppDraft.updateMany({ where: { id, status: 'OPEN', version, reviewedVersion: version }, data: { status: 'SUBMITTING' } });
   if (!claimed.count) throw new HttpError(409, 'Dépôt déjà en cours. Consultez son état avant de réessayer.');
   try {
