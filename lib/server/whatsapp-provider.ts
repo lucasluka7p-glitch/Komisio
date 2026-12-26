@@ -15,6 +15,7 @@ import type {Prisma} from '@prisma/client';
 import {createHash} from 'node:crypto';
 import {preparePresidentSiv,presidentSivOverrideKeys,PRESIDENTSIV_SERVICE_MAP,type PresidentSivPrepared,type PresidentSivField} from '../presidentsiv';
 import {comparableText,textDate} from '../labelled-text';
+import {canonicalBirthCommuneInput} from '../birth-commune';
 import {defaultCoHolderValue} from '../whatsapp-cotitulaire';
 const messageDefinitions=[
  {key:'registration',label:'Plaque',type:'text'},{key:'vin',label:'VIN',type:'text'},{key:'formulaNumber',label:'Numéro de formule',type:'text'},
@@ -210,6 +211,15 @@ export function parseProviderMessage(order:{number:number;serviceId:string;custo
  if(!Object.keys(values).length&&!Object.keys(canonical).length&&allowPromptedValue&&pending&&!/\n|[:=]/.test(text)){
   const f=preparePresidentSiv({...order,fields:base},answers).fields.find(f=>f.key===pending);
   if(f){const v=providerReplyValue(f,text);if(v!==null&&v)values[f.key]=f.type==='date'?textDate(v)||v:v;}
+ }
+ // Commune de naissance : abréviations (St/Ste), préfixes « né à » et département final (« Saint-Denis 93 », « Mulhouse 68100 »).
+ for(const key of ['lieuNaissanceCommune','cotiLieuNaissanceCommune','ecraLieuNaissanceCommune']){
+  const raw=values[key];if(!raw||!allowed.has(key))continue;
+  const canonical=canonicalBirthCommuneInput(raw);
+  if(!canonical.commune)continue;
+  values[key]=canonical.stored;
+  const deptKey=key.replace(/lieuNaissanceCommune$/,'lieuNaissanceDepartement'),foreignKey=key.replace(/lieuNaissanceCommune$/,'neEtranger');
+  if(canonical.department&&allowed.has(deptKey)&&!values[deptKey]&&!answers[deptKey]){values[deptKey]=canonical.department;if(allowed.has(foreignKey)&&!values[foreignKey]&&!answers[foreignKey])values[foreignKey]='false';}
  }
  return Object.fromEntries(Object.entries(values).filter(([key,value])=>allowed.has(key)&&value!==answers[key]));
 }

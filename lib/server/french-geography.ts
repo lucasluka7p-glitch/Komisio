@@ -1,4 +1,5 @@
 import { frenchBirthDistrict } from '../paris-arrondissement';
+import { splitBirthCommuneInput, closeCommuneName, communeKey, editDistance, normalizeBirthCommuneName } from '../birth-commune';
 /** Public official geography only: never send names, birth dates or documents. */
 export type FrenchCommune={nom:string;code:string;codeDepartement:string;codesPostaux:string[]};
 type Department={nom:string;code:string};
@@ -49,7 +50,7 @@ export async function communesByPostcode(postcode:string){
  return (rows||[]).filter(commune).filter(v=>v.codesPostaux.includes(postcode));
 }
 export async function birthReference(input:string){
- const raw=input.replace(/\s*\((?:\d{2,3}|2[AB])\)\s*$/i,'').trim();
+ const raw=splitBirthCommuneInput(input).commune;
  const district=frenchBirthDistrict(raw);if(district)return {available:true,candidates:[district]};
  if(!/^[\p{L}\p{M}\s'’().-]{2,100}$/u.test(raw))return {available:true,candidates:[] as FrenchCommune[]};
  const rows=await get('/communes?'+new URLSearchParams({nom:raw,fields:'nom,code,codeDepartement,codesPostaux',limit:'100'}));
@@ -80,7 +81,7 @@ const MAJOR_BIRTH_DEPARTMENTS:Record<string,string>={
  boulognebillancourt:'92',nanterre:'92',creteil:'94',versailles:'78',argenteuil:'95',paris:'75',lyon:'69',marseille:'13',
 };
 export function localBirthDepartment(input:string):string|null{
- const raw=input.replace(/\s*\((?:\d{2,3}|2[AB])\)\s*$/i,'').trim();
+ const raw=splitBirthCommuneInput(input).commune;
  return MAJOR_BIRTH_DEPARTMENTS[geographicName(raw)]||null;
 }
 /** Département de naissance déduit d'une commune française, uniquement sans ambiguïté.
@@ -97,4 +98,46 @@ export async function birthDepartmentFromCommune(input:string):Promise<string|nu
   if(departments.size===0)return local;
   return null;
  }catch{return null;}
+}
+
+const MAJOR_BIRTH_DISPLAY: Record<string,string> = {
+ mulhouse:'Mulhouse',strasbourg:'Strasbourg',bordeaux:'Bordeaux',toulouse:'Toulouse',nice:'Nice',nantes:'Nantes',montpellier:'Montpellier',lille:'Lille',rennes:'Rennes',reims:'Reims',
+ lehavre:'Le Havre',toulon:'Toulon',grenoble:'Grenoble',dijon:'Dijon',angers:'Angers',nimes:'Nîmes',clermontferrand:'Clermont-Ferrand',lemans:'Le Mans',aixenprovence:'Aix-en-Provence',brest:'Brest',
+ tours:'Tours',amiens:'Amiens',limoges:'Limoges',annecy:'Annecy',perpignan:'Perpignan',besancon:'Besançon',metz:'Metz',orleans:'Orléans',rouen:'Rouen',caen:'Caen',nancy:'Nancy',
+ avignon:'Avignon',poitiers:'Poitiers',pau:'Pau',colmar:'Colmar',bayonne:'Bayonne',chambery:'Chambéry',troyes:'Troyes',saintetienne:'Saint-Étienne',villeurbanne:'Villeurbanne',
+ boulognebillancourt:'Boulogne-Billancourt',nanterre:'Nanterre',creteil:'Créteil',versailles:'Versailles',argenteuil:'Argenteuil',paris:'Paris',lyon:'Lyon',marseille:'Marseille',
+};
+
+export type BirthCommuneSuggestion = { nom: string; codeDepartement: string };
+
+function rankClose(input: string, rows: BirthCommuneSuggestion[], limit: number) {
+ const key = communeKey(normalizeBirthCommuneName(input));
+ const seen = new Set<string>();
+ return rows
+  .filter(r => closeCommuneName(input, r.nom))
+  .map(r => ({ ...r, distance: editDistance(key, communeKey(r.nom)) }))
+  .sort((a, b) => a.distance - b.distance || a.nom.localeCompare(b.nom, 'fr'))
+  .filter(r => { const id = communeKey(r.nom) + '|' + r.codeDepartement; if (seen.has(id)) return false; seen.add(id); return true; })
+  .slice(0, limit)
+  .map(({ nom, codeDepartement }) => ({ nom, codeDepartement }));
+}
+
+/** Communes proches d'une saisie non reconnue (3 à 5 maximum).
+ * Référence officielle geo.api.gouv.fr (cache, délai court, échec silencieux), complétée par la table locale. Ne lève jamais. */
+export async function suggestBirthCommunes(input: string, limit = 5): Promise<BirthCommuneSuggestion[]> {
+ try {
+  const name = splitBirthCommuneInput(input).commune;
+  if (communeKey(name).length < 3) return [];
+  const local = Object.entries(MAJOR_BIRTH_DEPARTMENTS).map(([key, codeDepartement]) => ({ nom: MAJOR_BIRTH_DISPLAY[key] || key, codeDepartement }));
+  let remote: BirthCommuneSuggestion[] = [];
+  const rows = await get('/communes?' + new URLSearchParams({ nom: name, fields: 'nom,code,codeDepartement,codesPostaux', limit: '20' }));
+  if (rows) remote = rows.filter(commune).map(v => ({ nom: v.nom, codeDepartement: v.codeDepartement }));
+  // Si la recherche par nom ne renvoie rien d'exploitable, réessayer avec le début du nom.
+  if (!rankClose(name, remote, limit).length && communeKey(name).length >= 5) {
+   const prefix = name.slice(0, Math.max(4, Math.ceil(name.length * 0.6)));
+   const more = await get('/communes?' + new URLSearchParams({ nom: prefix, fields: 'nom,code,codeDepartement,codesPostaux', limit: '30' }));
+   if (more) remote = remote.concat(more.filter(commune).map(v => ({ nom: v.nom, codeDepartement: v.codeDepartement })));
+  }
+  return rankClose(name, [...remote, ...local], Math.min(Math.max(limit, 1), 5));
+ } catch { return []; }
 }

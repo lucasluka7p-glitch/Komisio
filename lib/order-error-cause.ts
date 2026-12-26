@@ -1,5 +1,6 @@
 // P1-1 — Moteur déterministe de taxonomie des 9 causes d'erreur des dossiers Komisio.
 // Aucun appel réseau, aucune écriture DB, aucune PII dans errorCauseSignals.
+import { criticalReadingIssues } from "./provider-arbitration";
 
 export const ORDER_ERROR_CAUSE_VERSION = 1;
 
@@ -99,7 +100,14 @@ export interface ErrorCauseSignals {
   ocrDiffFields?: OcrDiffField[];
   technicalErrorKind?: TechnicalErrorKind;
   preflightIssueOnExtractedField?: boolean;
+  /** Champs critiques (VIN, C.1) dont la lecture OCR était divergente ou peu sûre avant la soumission. */
+  ocrConflictFields?: CriticalOcrField[];
+  /** Champs critiques corrigés par rapport à la tentative précédente, la valeur initiale venant de l'OCR. */
+  ocrCorrectionFields?: CriticalOcrField[];
 }
+
+export type CriticalOcrField = "vin" | "holderIdentity";
+export const CRITICAL_OCR_FIELDS: readonly CriticalOcrField[] = ["vin", "holderIdentity"] as const;
 
 export interface OrderEventInput {
   status: string;
@@ -502,6 +510,73 @@ export function detectOcrResellerDiffs(
   return diffs;
 }
 
+/** Lectures OCR concurrentes, conflit interne ou confiance limite sur le VIN ou C.1 (ancien titulaire). */
+export function detectCriticalOcrConflicts(order: OrderClassificationInput): CriticalOcrField[] {
+  const files = order.draft?.files ?? [];
+  if (!files.length) return [];
+  try {
+    // Une confirmation du revendeur ne supprime pas le conflit OCR qui précédait la soumission.
+    return criticalReadingIssues(files.map((file) => ({ fieldKey: file.fieldKey, extraction: file.extraction }))).map((issue) => issue.key);
+  } catch {
+    return [];
+  }
+}
+
+const HOLDER_OVERRIDE_KEYS = ["holderIdentity", "ancienNom", "titulaireNom", "identiteTitulaire", "nomOuRaisonSociale", "champIdentite", "identiteProfessionnel", "nomPrenom"];
+const VIN_OVERRIDE_KEYS = ["vin", "numeroSerie", "confirmerNumeroSerie"];
+
+function submittedCriticalValue(order: OrderClassificationInput, key: CriticalOcrField): string | null {
+  const overrides = asRecord(order.submission?.overrides);
+  if (overrides) {
+    for (const alias of key === "vin" ? VIN_OVERRIDE_KEYS : HOLDER_OVERRIDE_KEYS) {
+      const v = asTrimmedString(overrides[alias]);
+      if (v) return v;
+    }
+  }
+  return extractSubmittedFieldValue(order.submission, key) ?? asTrimmedString(asRecord(order.fields)?.[key]);
+}
+
+function ocrCriticalReadings(order: OrderClassificationInput, key: CriticalOcrField): string[] {
+  const out: string[] = [];
+  const automatic = asRecord(asRecord(order.draft?.ocrState)?.automatic);
+  const auto = asTrimmedString(automatic?.[key]);
+  if (auto) out.push(auto);
+  for (const file of order.draft?.files ?? []) {
+    if (file.fieldKey === "excluded_document" || file.fieldKey === "buyer_identity") continue;
+    const extraction = asRecord(file.extraction);
+    for (const record of [asRecord(extraction?.fields), asRecord(extraction?.providerFields)]) {
+      const v = asTrimmedString(record?.[key]);
+      if (v) out.push(v);
+    }
+  }
+  return out;
+}
+
+const criticalNorm = (key: CriticalOcrField, value: string | null) => {
+  const n = normalizeCriterionValue(value);
+  return n && key === "vin" ? n.replace(/[^A-Z0-9]/g, "") : n;
+};
+
+/** Correction d'une lecture OCR du VIN ou de C.1 entre deux tentatives :
+ * la valeur soumise change par rapport à la tentative précédente, et la valeur précédente
+ * correspond à une lecture OCR (précédente ou courante) ou ce champ avait un conflit OCR. */
+export function detectOcrCorrectionsBetweenAttempts(
+  order: OrderClassificationInput,
+  previous: OrderClassificationInput | null | undefined,
+): CriticalOcrField[] {
+  if (!previous) return [];
+  const conflicts = new Set([...detectCriticalOcrConflicts(order), ...detectCriticalOcrConflicts(previous)]);
+  const corrected: CriticalOcrField[] = [];
+  for (const key of CRITICAL_OCR_FIELDS) {
+    const before = criticalNorm(key, submittedCriticalValue(previous, key));
+    const after = criticalNorm(key, submittedCriticalValue(order, key));
+    if (!before || !after || before === after) continue;
+    const readings = [...ocrCriticalReadings(previous, key), ...ocrCriticalReadings(order, key)].map((v) => criticalNorm(key, v));
+    if (readings.includes(before) || conflicts.has(key)) corrected.push(key);
+  }
+  return corrected;
+}
+
 function countNonEmptyArray(value: unknown): number {
   if (!Array.isArray(value)) return 0;
   return value.filter((item) => {
@@ -636,6 +711,13 @@ export function sanitizeErrorCauseSignals(raw: ErrorCauseSignals): ErrorCauseSig
   }
   if (typeof raw.preflightIssueOnExtractedField === "boolean") {
     out.preflightIssueOnExtractedField = raw.preflightIssueOnExtractedField;
+  }
+  for (const signal of ["ocrConflictFields", "ocrCorrectionFields"] as const) {
+    const list = raw[signal];
+    if (Array.isArray(list)) {
+      const safe = list.filter((k): k is CriticalOcrField => k === "vin" || k === "holderIdentity");
+      if (safe.length > 0) out[signal] = [...new Set(safe)];
+    }
   }
 
   return out;
@@ -778,6 +860,7 @@ export function buildRetryChains(
 export function classifySubmissionAttempt(
   order: OrderClassificationInput,
   chainMeta?: RetryChainMetadata,
+  previousAttempt?: OrderClassificationInput | null,
 ): SubmissionCauseDecision {
   const sub = order.submission ?? null;
   const extCode = extractExternalErrorCode(sub?.externalError);
@@ -963,9 +1046,34 @@ export function classifySubmissionAttempt(
     };
   }
 
+  const ocrConflictFields = detectCriticalOcrConflicts(order);
+  const ocrCorrectionFields = detectOcrCorrectionsBetweenAttempts(order, previousAttempt);
+
   // R11: Écart explicite OCR vs soumis sur registration, vin, formulaNumber, holderIdentity (sans ocrRegEmpty, jamais buyer_*)
+  // Affinage P2 : si chaque écart porte sur le VIN ou C.1 et corrige une lecture OCR (conflit OCR sur ce champ,
+  // ou valeur de la tentative précédente issue de l'OCR puis corrigée), la cause est l'erreur OCR, pas le revendeur.
   const ocrDiffFields = detectOcrResellerDiffs(order, ocrRegEmpty);
   if (ocrDiffFields.length > 0) {
+    const ocrExplained = ocrDiffFields.every(
+      (field) =>
+        (field === "vin" || field === "holderIdentity") &&
+        (ocrConflictFields.includes(field) || ocrCorrectionFields.includes(field)),
+    );
+    if (ocrExplained) {
+      return {
+        errorCause: "OCR_ERROR",
+        errorCauseConfidence: "AUTO_PRESUMED",
+        errorCauseRule: "R11",
+        errorCauseSignals: sanitizeErrorCauseSignals({
+          ...baseSignals,
+          ocrDiffFields,
+          ocrConflictFields,
+          ocrCorrectionFields,
+        }),
+        firstFailureHttpStatus,
+        firstFailureCode,
+      };
+    }
     return {
       errorCause: "RESELLER_HUMAN_ERROR",
       errorCauseConfidence: "AUTO_PRESUMED",
@@ -980,6 +1088,22 @@ export function classifySubmissionAttempt(
   }
 
   // R12: externalStatus='FAILED' et code métier SIV24 non technique
+  // Affinage P2 : un refus précédé d'un conflit OCR (ou d'une lecture peu sûre) sur le VIN ou C.1,
+  // ou qui suit la correction d'une lecture OCR entre deux tentatives, n'est pas présumé légitime.
+  if (sub?.externalStatus === "FAILED" && extCode && (ocrConflictFields.length > 0 || ocrCorrectionFields.length > 0)) {
+    return {
+      errorCause: "OCR_ERROR",
+      errorCauseConfidence: "AUTO_PRESUMED",
+      errorCauseRule: "R12",
+      errorCauseSignals: sanitizeErrorCauseSignals({
+        ...baseSignals,
+        ocrConflictFields,
+        ocrCorrectionFields,
+      }),
+      firstFailureHttpStatus,
+      firstFailureCode,
+    };
+  }
   if (sub?.externalStatus === "FAILED" && extCode) {
     return {
       errorCause: "LEGITIMATE_SIV24_REFUSAL",
@@ -1039,7 +1163,9 @@ export function classifyOrdersBatch(
   for (const order of sorted) {
     if (isExcludedHistoricalOrderNumber(order.number)) continue;
     const meta = chains.get(order.id);
-    subDecisions.set(order.id, classifySubmissionAttempt(order, meta));
+    const previousId = meta?.replacesOrderId ?? meta?.previousOrderId ?? null;
+    const previous = previousId && previousId !== order.id ? byId.get(previousId) ?? null : null;
+    subDecisions.set(order.id, classifySubmissionAttempt(order, meta, previous));
   }
 
   const results = new Map<string, OrderCauseDecision>();

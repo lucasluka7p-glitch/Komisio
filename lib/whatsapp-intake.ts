@@ -148,7 +148,8 @@ export function parseWhatsAppIntake(text:string,definitions:Field[],current:Reco
   const nameLines=identityText.split('\n').map(line=>line.replace(/^[,;|·\s]+|[,;|·\s]+$/g,'').trim()).filter(line=>!!nameValue(line)&&!registrationNumber(line));
   const names=splitName(nameLines.join(' '));
   if(names){put(lastKey,names.last);put(firstKey,names.first);}
-  else if(nameLines.length&&((dates.length||street||nameLines.length>1||nameLines[0]?.split(/[\s-]+/).length>1&&nameLines[0].split(/[\s-]+/).some(word=>givenNames.has(comparableText(word))))&&!fields[lastKey]&&!fields[firstKey]))ambiguousNames=true;
+  // Une commune demandée (ex. « Saint-Étienne ») n'est pas une ambiguïté nom/prénom.
+  else if(options.pendingFieldKey!==placeKey&&nameLines.length&&((dates.length||street||nameLines.length>1||nameLines[0]?.split(/[\s-]+/).length>1&&nameLines[0].split(/[\s-]+/).some(word=>givenNames.has(comparableText(word))))&&!fields[lastKey]&&!fields[firstKey]))ambiguousNames=true;
  }
  const pending=definitions.find(field=>field.key===options.pendingFieldKey);
  if(!Object.keys(fields).length&&!ambiguousNames&&pending&&options.allowPromptedValue!==false){

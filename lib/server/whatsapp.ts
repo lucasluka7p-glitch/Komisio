@@ -40,6 +40,7 @@ import {coHolderTextSignal,explicitCoHolderPresentAnswer,nextCoHolderDoubtFlag,C
 import {extractWhatsAppTextWithAi,type TextAiFields} from './whatsapp-text-ai';
 import {preparePresidentSiv,presidentSivOverrideKeys} from '../presidentsiv';
 import {birthReference,departmentFromInput} from './french-geography';
+import {birthDateRejectionHint} from '../labelled-text';
 import { providerReplyValue,providerCanonicalKey,providerAnswers,providerMessageDefinitions,providerCanonicalText,expandProviderShortReply,parseProviderMessage, nextProviderField, providerFieldPrompt,providerCompletionPrompt } from './whatsapp-provider';
 import { clearProviderRejectionState, enrichProviderRejectionReply, extractProviderFieldKey, parseQuickSummaryCorrection, recordProviderRejectionState, shouldResetProviderRejectionState, type EditableDraftField, type QuickCorrectionMatch } from '../whatsapp-draft-ux';
 export { whatsappConfigured, whatsappTransport } from './whatsapp-transport';
@@ -143,8 +144,13 @@ async function recordAndEnrichProviderRejection(
   pendingFieldKey: string | null | undefined,
   provider: Awaited<ReturnType<typeof getWhatsAppDraft>>['provider'],
   baseMessage: string,
+  rejectedText?: string | null,
 ) {
   const fieldKey = extractProviderFieldKey(pendingFieldKey);
+  // Date de naissance refusée : explication et format attendu dès le 1er rejet (sans demander de pièce d'identité).
+  if (((fieldKey && /datenaissance$/i.test(fieldKey)) || /date de naissance[^\n]*invalide/i.test(baseMessage)) && !baseMessage.includes('JJ/MM/AAAA, par exemple')) {
+    baseMessage = `${baseMessage}\n${birthDateRejectionHint(rejectedText)}`;
+  }
   if (!fieldKey || !provider) return baseMessage;
   const field = provider.fields.find((f) => f.key === fieldKey);
   if (!field) return baseMessage;
@@ -292,7 +298,7 @@ async function applyDeterministicIntakeMessage(draftId:string,userId:string,text
     if(field&&(!text.includes(':')||/^\d{1,2}:\d{2}$/.test(text.trim()))){
       const clear=!field.required&&/^effacer$/i.test(text.trim());
       let value=clear?'':field.type==='date'?textDate(text):providerReplyValue(field,text);
-      if(!clear&&!value)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,providerFieldPrompt(field)));
+      if(!clear&&!value)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,providerFieldPrompt(field),text));
       if(value&&/lieunaissancedepartement$/i.test(key))value=await departmentFromInput(value)||value;
       if(value&&(STRICT_SIRET_KEYS as readonly string[]).includes(key)&&/^\d{9}$/.test(normalizeCompanyIdentifier(value))){
         const resolved=await resolveStrictSiretFields({[key]:value});
@@ -302,7 +308,7 @@ async function applyDeterministicIntakeMessage(draftId:string,userId:string,text
       const updated={...view.provider.resolvedOverrides,[key]:value!};
       const checked=preparePresidentSiv({...draft,fields:view.provider.sourceFields},updated);
       const invalid=checked.issues.find(issue=>issue.startsWith(field.label+' :'));
-      if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,invalid));
+      if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,invalid,text));
       const alias=providerCanonicalKey(key);
       const fields:Record<string,string>=alias&&definitions.some(f=>f.key===alias)?{[alias]:value!}:{};
       await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields,providerValues:{[key]:value!}});
@@ -367,7 +373,7 @@ async function applyDeterministicIntakeMessage(draftId:string,userId:string,text
     const checked=preparePresidentSiv({...draft,fields:{...source,...parsed.fields}},{...answers,...values});
     const affected=checked.fields.filter(f=>Object.hasOwn(values,f.key));
     const invalid=checked.issues.find(issue=>affected.some(f=>issue.startsWith(f.label+' :')));
-    if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,'❌ '+invalid+'\nVérifiez cette information ; elle n’a pas été enregistrée.'));
+    if(invalid)throw new HttpError(400,await recordAndEnrichProviderRejection(draft.id,draft.pendingFieldKey,view.provider,'❌ '+invalid+'\nVérifiez cette information ; elle n’a pas été enregistrée.',text));
     if(Object.keys(changes).length||Object.keys(values).length)await editWhatsAppDraft(draft.id,userId,false,{action:'update',expectedVersion:draft.version,fields:changes,providerValues:values,...(parsed.replaceBuyer?{replaceBuyer:true}:{})});
     await enrichWhatsAppGeography(draft.id);
     const count=Object.keys(changes).length+Object.keys(values).filter(key=>!Object.hasOwn(changes,providerCanonicalKey(key)||'')).length;
@@ -833,7 +839,7 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
         if (!clear && !value) {
           throw new HttpError(
             400,
-            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, providerFieldPrompt(supplierField)),
+            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, providerFieldPrompt(supplierField), match.value),
           );
         }
         if (value && /lieunaissancedepartement$/i.test(supplierKey)) value = (await departmentFromInput(value)) || value;
@@ -850,7 +856,7 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
         if (invalid) {
           throw new HttpError(
             400,
-            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, '❌ ' + invalid),
+            await recordAndEnrichProviderRejection(draft.id, 'edit:provider:' + supplierKey, view.provider, '❌ ' + invalid, match.value),
           );
         }
         const alias = providerCanonicalKey(supplierKey);
@@ -936,6 +942,7 @@ Tapez voir puis valider pour remplacer le dossier après refus ou retrait confir
           draft.pendingFieldKey,
           currentView.provider,
           'Je n’ai pas pu identifier cette information.\nEnvoyez la valeur demandée ou voir pour reprendre le dossier.',
+          message.text,
         );
         await reply(fallback);
         return;
