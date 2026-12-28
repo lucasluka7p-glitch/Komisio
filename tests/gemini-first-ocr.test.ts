@@ -686,3 +686,92 @@ test("gemini-first merge: weak local reading never overwrites Gemini fields nor 
   assert.equal(checked.extraction.fields.registration, "AB-123-CD");
   assert.equal(checked.extraction.fields.vin, "VF1TEST0000000001");
 });
+
+// --- Revue PR #23 : multipleDocuments prioritaire et filtrage des champs Gemini sur pièce spécialisée ---
+
+test("gemini-first: specialDocument + multipleDocuments never skips local OCR", async () => {
+  reply({ ...sivSheet, multipleDocuments: true });
+  const result = await extractDocument(IMAGE, "image/png", "synthetic.png", { role: "registration" });
+  assert.equal(count("gemini"), 1);
+  assert.ok(localCalls() >= 1);
+  assert.equal(visionLogs()[0].localOcrSkipped, false);
+  assert.equal(visionLogs()[0].localOcrFallbackReason, "multiple_documents");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+});
+
+test("gemini-first: CPI WW detected locally never imports Gemini holderIdentity or formulaNumber", async () => {
+  localText = [
+    "CERTIFICAT PROVISOIRE D'IMMATRICULATION WW",
+    "DATE DU CPI : 01/02/2026",
+    "WW-123-AB",
+    "VF1TEST0000000001",
+  ].join("\n");
+  reply({
+    ...registration,
+    registration: "WW-123-AB",
+    holderIdentity: "MME EXEMPLE CLAIRE",
+    formulaNumber: "2024AB12345",
+    holderPersonType: "PHYSIQUE",
+    specialDocument: true,
+  });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.documentType, "provisional_registration");
+  assert.equal(result.fields.holderIdentity, undefined);
+  assert.equal(result.fields.formulaNumber, undefined);
+  assert.equal(result.providerFields?.holderIdentity, undefined);
+  assert.equal(result.providerFields?.formulaNumber, undefined);
+  assert.equal(result.providerFields?.holderPersonType, undefined);
+  assert.equal(result.providerFields?.holderSiret, undefined);
+  assert.equal(result.fields.registration, "WW-123-AB");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  for (const doc of result.documents) {
+    assert.equal(doc.fields.holderIdentity, undefined);
+    assert.equal(doc.fields.formulaNumber, undefined);
+  }
+});
+
+test("gemini-first merge: specialized local types only receive the fields their own parser produces", async () => {
+  const geminiFields = {
+    registration: "WW-123-AB", vin: "VF1TEST0000000001", formulaNumber: "2024AB12345",
+    holderIdentity: "MME EXEMPLE CLAIRE", holderAddress: "12 RUE DES LILAS 75002 PARIS", firstRegistration: "2020-03-02",
+  };
+  const base: import("../lib/server/vision-ai-fallback").VisionAiFallbackResult = {
+    extraction: {
+      documentType: "registration", fields: geminiFields, fieldConfidence: {}, confidence: 92, warnings: [], reviewRequired: true as const,
+    },
+    used: true, outcome: "filled", triggeredReason: "always_mode", filledKeys: Object.keys(geminiFields),
+    provider: "gemini-api", model: "synthetic-model", mode: "always",
+    geminiValidated: {
+      documentType: "registration", fields: geminiFields,
+      providerFields: { holderPersonType: "PHYSIQUE", holderSiret: "12345678900012", certificateIssueDate: "2026-02-01" },
+    },
+  };
+  const cpi = ai.mergeGeminiFirstWithLocal({
+    documentType: "provisional_registration", fields: { registration: "WW-123-AB" }, fieldConfidence: { registration: 90 },
+    confidence: 90, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(cpi.extraction.documentType, "provisional_registration");
+  assert.equal(cpi.extraction.fields.holderIdentity, undefined);
+  assert.equal(cpi.extraction.fields.formulaNumber, undefined);
+  assert.equal(cpi.extraction.fields.holderAddress, undefined);
+  assert.equal(cpi.extraction.providerFields?.holderPersonType, undefined);
+  assert.equal(cpi.extraction.providerFields?.holderSiret, undefined);
+  assert.equal(cpi.extraction.fields.vin, "VF1TEST0000000001");
+  assert.equal(cpi.extraction.fields.firstRegistration, "2020-03-02");
+  assert.equal(cpi.extraction.providerFields?.certificateIssueDate, "2026-02-01");
+
+  const request = ai.mergeGeminiFirstWithLocal({
+    documentType: "registration_request", fields: {}, fieldConfidence: {}, confidence: 70, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(request.extraction.documentType, "registration_request");
+  assert.deepEqual(request.extraction.fields, {});
+
+  const purchase = ai.mergeGeminiFirstWithLocal({
+    documentType: "purchase_declaration", fields: { registration: "WW-123-AB" }, fieldConfidence: { registration: 90 },
+    confidence: 90, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(purchase.extraction.fields.holderIdentity, undefined);
+  assert.equal(purchase.extraction.fields.formulaNumber, undefined);
+  assert.equal(purchase.extraction.fields.vin, "VF1TEST0000000001");
+});

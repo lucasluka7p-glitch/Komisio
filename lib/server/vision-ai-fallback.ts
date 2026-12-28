@@ -1548,9 +1548,11 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       const supplemented = supplementGeminiFirst(validated, parsedPayload.supplementaryLines, idRole);
       const captured: ValidatedVision = { ...supplemented, ...(multipleBuyers ? { multipleBuyers: true } : {}) };
       const combined = mergeGeminiFirstData(options.localResult, captured);
-      const requiresLocalOcr = parsedPayload.specialDocument === true
-        ? "special_document" as const
-        : parsedPayload.multipleDocuments === true ? "multiple_documents" as const : undefined;
+      // Plusieurs pièces dans un même fichier priment : les autres pièces doivent être inspectées localement,
+      // même si Gemini signale aussi une pièce « spéciale ».
+      const requiresLocalOcr = parsedPayload.multipleDocuments === true
+        ? "multiple_documents" as const
+        : parsedPayload.specialDocument === true ? "special_document" as const : undefined;
       const hasData = Object.keys(captured.fields).length > 0 || Object.keys(captured.providerFields).length > 0;
       if (!hasData && !multipleBuyers) {
         const res = emit("no_gain", triggerEval.reason, [], validated.documentType);
@@ -1671,6 +1673,43 @@ function mergeGeminiFirstData(
   return { extraction, filledKeys: [...filled] };
 }
 
+/**
+ * Champs que l'analyseur local produit lui-même pour chaque pièce spécialisée.
+ * CPI WW : le titulaire provisoire (C.1) n'est pas l'ancien titulaire et le numéro d'ordre n'est pas une formule ;
+ * holderIdentity, formulaNumber, holderPersonType et holderSiret ne sont donc jamais repris de Gemini.
+ */
+const SPECIALIZED_LOCAL_FIELDS: Record<string, { fields: readonly string[]; providerFields: readonly string[] }> = {
+  provisional_registration: {
+    fields: ["registration", "vin", "firstRegistration"],
+    providerFields: ["cpiOrderNumber", "certificateIssueDate", "lastName", "firstName", "holderAddress"],
+  },
+  purchase_declaration: {
+    fields: ["registration", "vin"],
+    providerFields: ["purchaseRegistration", "purchaseVin", "purchaseProfessionalName", "purchaseProfessionalSiret"],
+  },
+  vehicle_record: {
+    fields: ["registration", "vin", "formulaNumber"],
+    providerFields: [],
+  },
+  // Demande manuscrite : l'analyseur local n'en tire aucune valeur.
+  registration_request: { fields: [], providerFields: [] },
+};
+
+function specializedCompatibleVision(localType: string, validated: ValidatedVision): ValidatedVision {
+  const allowed = SPECIALIZED_LOCAL_FIELDS[localType];
+  if (!allowed) return validated;
+  const pick = <T,>(source: Record<string, T> | undefined, keys: readonly string[]) =>
+    Object.fromEntries(Object.entries(source || {}).filter(([key]) => keys.includes(key)));
+  return {
+    ...validated,
+    fields: pick(validated.fields, allowed.fields),
+    providerFields: pick(validated.providerFields, allowed.providerFields),
+    checkedFields: pick(validated.checkedFields, allowed.fields),
+    checkedProviderFields: pick(validated.checkedProviderFields, allowed.providerFields),
+    multipleBuyers: false,
+  };
+}
+
 /** Reuse the first Gemini response after local OCR; never performs another API call. */
 export function mergeGeminiFirstWithLocal(
   local: DocumentExtraction,
@@ -1683,7 +1722,9 @@ export function mergeGeminiFirstWithLocal(
   // Une lecture locale vide, faible ou partielle ne doit jamais faire perdre les champs déjà validés par Gemini,
   // y compris lorsque Gemini a demandé l'OCR local (special_document / multiple_documents).
   // mergeGeminiFirstData conserve les champs locaux déterministes (>= 90, MRZ contrôlée à 99).
-  const merged = mergeGeminiFirstData(local, validated);
+  // Une pièce spécialisée reconnue localement ne reçoit de Gemini que les champs que son propre analyseur produit.
+  const compatible = specializedLocal ? specializedCompatibleVision(local.documentType, validated) : validated;
+  const merged = mergeGeminiFirstData(local, compatible);
   const extraction: DocumentExtraction = { ...merged.extraction };
   // Specialized local classifications must not be overwritten by a generic Gemini reading.
   if (specializedLocal) extraction.documentType = local.documentType;
