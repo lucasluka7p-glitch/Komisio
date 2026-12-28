@@ -316,3 +316,51 @@ test('dossier unique : statut non éligible => aucune requête supplémentaire',
   assert.equal(await customerSiv24Explanation('y', 'web', { store: done.store, deterministicOnly: true }), null);
   assert.deepEqual(done.calls, ['order.findUnique']);
 });
+
+const guardViolations: [string, string][] = [
+  [F2, 'Dossier #501 : votre dossier sera bien accepté après vérification du VIN de la carte grise.'],
+  [F2, 'Dossier #501 : après correction du VIN, le dossier pourra être accepté par SIV24.'],
+  [F2, 'Dossier #501 : une fois le VIN corrigé, le dossier peut être accepté par SIV24.'],
+  [F2, 'Dossier #501 : après votre correction, nous renverrons le dossier automatiquement à SIV24.'],
+  [F2, 'Dossier #501 : le dossier sera redéposé automatiquement après correction du VIN saisi.'],
+  [F1, 'Dossier #501 : le refus vient d’une erreur de saisie du revendeur sur le titulaire C.1.'],
+  [F1, 'Dossier #501 : il s’agit de votre erreur de saisie sur le titulaire actuel C.1 du dossier.'],
+  [F4, 'Dossier #501 : nous soumettrons le dossier dès que le nom sera corrigé par vos soins.'],
+];
+
+test('validateur : promesses, renvois annoncés et blâme explicite sont rejetés', () => {
+  for (const [error, text] of guardViolations) {
+    const base = deterministicSiv24Explanation({ orderNumber: 501, externalError: error }, 'whatsapp');
+    assert.notEqual(siv24ExplanationViolation(text, { family: base.family, escalate: base.escalate, channel: 'whatsapp' }), null, text);
+  }
+});
+
+test('Gemini : ces formulations basculent en fallback déterministe', async () => {
+  for (const [error, text] of guardViolations) {
+    const out = await explainSiv24Return({ orderNumber: 501, externalError: error }, 'whatsapp', { env: enabledEnv, fetchImpl: geminiReply(text), logger: silent });
+    assert.equal(out.outcome, 'fallback_guardrail', text);
+    assert.equal(out.text, deterministicSiv24Explanation({ orderNumber: 501, externalError: error }, 'whatsapp').text);
+  }
+});
+
+test('validateur : aucun faux positif sur les messages déterministes du catalogue', () => {
+  const errors = [F1, F2, F3, F4, F5, CT, 'MOTIF_INEDIT', 'VIN_INVALIDE : vin incorrect', 'Aucun dossier n’a été trouvé pour les critères choisis.', 'IDENTITE_TITULAIRE_INVALIDE'];
+  const variants = [{}, { consecutiveRefusals: 2 }, { supplementAfterRefusal: true }, { ocrConflictFields: ['vin', 'holderIdentity'], registrationUnread: true }, { submissionStatus: 'UNKNOWN' }, { submissionStatus: 'NEEDS_REVIEW', submissionError: 'Resoumission identique détectée', submittedAt: null }];
+  for (const externalError of errors) for (const extra of variants) for (const channel of ['whatsapp', 'web'] as const) {
+    const out = deterministicSiv24Explanation({ orderNumber: 502, externalError, externalStatus: externalError === CT ? 'QUEUED' : 'FAILED', ...extra }, channel);
+    assert.equal(siv24ExplanationViolation(out.text, { family: out.family, escalate: out.escalate, channel }), null, out.family + ' ' + channel + ' ' + JSON.stringify(extra));
+  }
+});
+
+test('complément après refus : nextStep cohérent avec l’escalade, sans invitation à redéposer', () => {
+  for (const externalError of [F1, F2]) for (const channel of ['whatsapp', 'web'] as const) {
+    const out = deterministicSiv24Explanation({ orderNumber: 503, externalError, externalStatus: 'FAILED', supplementAfterRefusal: true, consecutiveRefusals: 1 }, channel);
+    assert.equal(out.escalate, true);
+    assert.match(out.nextStep, /Attendez la vérification par l’équipe/);
+    assert.doesNotMatch(out.nextStep, /modifier #/);
+    assert.doesNotMatch(out.text, /Ne redéposez qu’après/);
+    assert.doesNotMatch(out.text, /modifier #503/);
+  }
+  const plain = deterministicSiv24Explanation({ orderNumber: 503, externalError: F1, externalStatus: 'FAILED', consecutiveRefusals: 1 }, 'whatsapp');
+  assert.match(plain.text, /modifier #503/);
+});

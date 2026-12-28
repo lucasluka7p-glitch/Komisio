@@ -309,7 +309,8 @@ export function deterministicSiv24Explanation(input: Siv24ExplanationInput, chan
   const sheet = sheetFor(match.family, input.orderNumber, match.knownMotifChecks);
   const signals = signalNotes(input, match.family, sheet.escalate);
   const checks = sheet.checks;
-  const repeated = (input.consecutiveRefusals || 0) >= 2 && sheet.kind === 'refusal' && !sheet.escalate;
+  const supplementEscalation = !!input.supplementAfterRefusal && ['F1', 'F2', 'G_NOT_FOUND'].includes(match.family);
+  const repeated = ((input.consecutiveRefusals || 0) >= 2 || supplementEscalation) && sheet.kind === 'refusal' && !sheet.escalate;
   const nextStep = repeated ? 'Attendez la vérification par l’équipe avant tout nouveau dépôt. Rien n’est renvoyé automatiquement.' : sheet.nextStep;
   const heading = sheet.kind === 'waiting' ? '⏳' : sheet.kind === 'technical' ? '⚠️' : sheet.kind === 'refusal' ? '❌' : '⚠️';
   const lines: string[] = [];
@@ -347,6 +348,25 @@ export function deterministicSiv24Explanation(input: Siv24ExplanationInput, chan
 
 const foldOut = fold;
 
+const ACCEPT_WORD = '(?:accepte|acceptee|acceptes|acceptees|valide|validee|valides|validees|approuve|approuvee|approuves|approuvees)';
+/** Promesses d'acceptation ou de validation, y compris avec des mots intercalés (« sera bien accepté »). */
+const PROMISE_PATTERNS = [
+  new RegExp('\\b(?:sera|seront)\\s+(?:\\w+\\s+){0,2}' + ACCEPT_WORD + '\\b'),
+  new RegExp('\\b(?:pourra|pourront|peut|peuvent|pourrait|pourraient|devrait|devraient|va|vont)\\s+(?:\\w+\\s+){0,2}etre\\s+(?:\\w+\\s+){0,2}' + ACCEPT_WORD + '\\b'),
+  /garanti\w*[^.!?]*(?:accept|valid|approuv)/,
+  /(?:accept|valid|approuv)\w*[^.!?]*(?:garanti|assure)/,
+  /acceptation assuree|validation assuree|certainement (?:accepte|valide)|a coup sur/,
+];
+const RESUBMIT_VERB = '(?:renvoy\\w*|renverr\\w*|redepos\\w*|soumett\\w*|soumis\\w*|transmett\\w*|transmis\\w*)';
+/** Annonces de renvoi, redépôt, soumission ou transmission (actif, futur, passif, automatique). */
+const AUTO_SUBMIT_PATTERNS = [
+  /automatiquement (?:renvoy|soumis|redepos|transmis)/,
+  /(?<!\bne\s)(?<!\bn['’]est\s)(?<!\bne\sest\s)(?:renvoy|soumis|redepos|transmis)\w*\s+automatiquement/,
+  /renvoi automatique|soumission automatique|redepot automatique|transmission automatique/,
+  new RegExp('\\bnous\\s+(?:le\\s+|la\\s+)?(?:' + RESUBMIT_VERB + '|allons\\s+(?:le\\s+|la\\s+)?' + RESUBMIT_VERB + ')'),
+  /\b(?:sera|seront)\s+(?:\w+\s+){0,3}(?:renvoye|renvoyee|renvoyes|renvoyees|redepose|redeposee|redeposes|redeposees|soumis|soumise|transmis|transmise)\b/,
+];
+
 /** Contrôle de sortie : renvoie la raison du rejet, ou null si le texte est acceptable. */
 export function siv24ExplanationViolation(
   text: string,
@@ -358,9 +378,9 @@ export function siv24ExplanationViolation(
   const t = foldOut(value);
   if (/errorcause|legitimate_siv24_refusal|reseller_human_error|ocr_error|komisio_bug|holder_mismatch|duplicate_retry_attempt|taxonomie|\br1[0-4]\b|\br0\d\b/.test(t)) return 'internal_classification';
   if (/http ?\d{3}|\b409\b|accounting_customer_required|presidentsiv|\bunknown\b|needs_review|facturation fournisseur|stack|exception/.test(t)) return 'technical_detail';
-  if (/(sera|seront|est|sont) (accepte|acceptee|valide|validee)\b|garanti|garantie|acceptation assuree|certainement accepte|a coup sur/.test(t)) return 'promise';
-  if (/automatiquement (renvoy|soumis|redepos|transmis)|renvoi automatique|soumission automatique|redepot automatique|nous (allons|allons le) (renvoyer|redeposer|soumettre)/.test(t)) return 'auto_submit';
-  if (/faute (du|de la)|erreur du revendeur|erreur humaine|votre erreur|vous avez mal/.test(t)) return 'blame';
+  if (PROMISE_PATTERNS.some(pattern => pattern.test(t))) return 'promise';
+  if (AUTO_SUBMIT_PATTERNS.some(pattern => pattern.test(t))) return 'auto_submit';
+  if (/faute (du|de la)|erreur (?:\w+ ){0,3}du revendeur|erreur humaine|votre erreur|vous avez mal|vous vous etes trompe|erreur de votre part/.test(t)) return 'blame';
   if (/https?:\/\//.test(t)) return 'link';
   if (/ignore[zr]? (les|toute)|instruction/.test(t)) return 'injection';
   const mentionsOverride = /ecrasement|ecraser|\becra\b/.test(t);
