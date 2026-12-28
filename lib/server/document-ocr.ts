@@ -501,6 +501,14 @@ export async function extractDocument(bytes: Uint8Array, mimeType: string, _file
         if (first.outcome === 'timeout') fallbackReason = 'timeout';
         else if (first.outcome === 'skipped_cap') fallbackReason = 'skipped_cap';
         else if (first.outcome === 'error' || first.outcome === 'skipped_disabled') fallbackReason = 'error';
+        else if (first.requiresLocalOcr === 'special_document' && first.used && geminiFirstFallbackReason(
+          first.extraction,
+          geminiFirstIdentityRole(options.role, options.identityRole, options.sourceFieldKey),
+        ) === null) {
+          // Gemini a signalé une pièce « spéciale » (ex. fiche / écran SIV) mais a déjà lu tous les champs
+          // essentiels d'une pièce ordinaire : l'OCR local lent n'apporterait rien.
+          fallbackReason = null;
+        }
         else if (first.requiresLocalOcr) fallbackReason = first.requiresLocalOcr;
         else if (!first.used) fallbackReason = 'empty_result';
         else fallbackReason = geminiFirstFallbackReason(
