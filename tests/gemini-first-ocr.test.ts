@@ -81,6 +81,7 @@ let events: string[] = [];
 let logs: Record<string, unknown>[] = [];
 let requests: { mimeType: string; prompt: string; properties: Record<string, unknown> }[] = [];
 let localText = localRegistration;
+let localConfidence = 95;
 let pdfText = "";
 let responder: (init?: RequestInit) => Promise<Response>;
 let extractDocument: typeof import("../lib/server/document-ocr").extractDocument;
@@ -139,7 +140,7 @@ before(async () => {
       const rows = ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"];
       localText.split("\n").forEach((line, i) => {
         line.split(/\s+/).forEach((word, j) => {
-          if (word) rows.push(["5", "1", "1", "1", String(i + 1), String(j + 1), String(20 + j * 100), String(30 + i * 60), "90", "25", "95", word].join("\t"));
+          if (word) rows.push(["5", "1", "1", "1", String(i + 1), String(j + 1), String(20 + j * 100), String(30 + i * 60), "90", "25", String(localConfidence), word].join("\t"));
         });
       });
       output = rest.includes("osd") ? "" : rows.join("\n");
@@ -159,7 +160,7 @@ before(async () => {
     if (url.startsWith("http://localhost:9999/ocr")) {
       events.push("rapidocr");
       const lines = localText.split("\n").filter(Boolean).map((text, i) => ({
-        text, confidence: 95,
+        text, confidence: localConfidence,
         box: [[20, 30 + i * 60], [1400, 30 + i * 60], [1400, 60 + i * 60], [20, 60 + i * 60]],
       }));
       return new Response(JSON.stringify({ lines }));
@@ -202,6 +203,7 @@ beforeEach(() => {
   ai.resetVisionAiStateForTests();
   events = []; logs = []; requests = [];
   localText = localRegistration;
+  localConfidence = 95;
   pdfText = "";
   reply(registration);
 });
@@ -485,4 +487,291 @@ test("gemini-first: explicitly disabled document OCR never sends the document to
   process.env.WHATSAPP_OCR_ENABLED = "false";
   await assert.rejects(extractDocument(IMAGE, "image/png"), /désactivée/);
   assert.deepEqual(events, []);
+});
+
+// --- Dossier #124 : retry Gemini sur erreur transitoire et pièce « spéciale » lue par Gemini ---
+
+const sivSheet = {
+  ...registration,
+  fiscalPower: "6",
+  specialDocument: true,
+};
+
+for (const status of [503, 429, 502, 504]) {
+  test("gemini-first: transient http_" + status + " is retried with short backoff then succeeds without local OCR", async () => {
+    const delays: number[] = [];
+    ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+    let calls = 0;
+    responder = async () => (++calls === 1 ? new Response("unavailable", { status }) : response(registration));
+    const result = await extractDocument(IMAGE, "image/png");
+    assert.equal(count("gemini"), 2);
+    assert.equal(localCalls(), 0);
+    assert.deepEqual(delays, [500]);
+    assert.equal(result.engine, "vision-ai-fallback");
+    assert.equal(result.fields.vin, "VF1TEST0000000001");
+    assert.equal(visionLogs()[0].outcome, "filled");
+    assert.equal(visionLogs()[0].attempts, 2);
+    assert.equal(visionLogs()[0].localOcrSkipped, true);
+  });
+}
+
+test("gemini-first: transient network error is retried twice then succeeds", async () => {
+  const delays: number[] = [];
+  ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+  let calls = 0;
+  responder = async () => {
+    calls++;
+    if (calls <= 2) throw new TypeError("fetch failed");
+    return response(registration);
+  };
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 3);
+  assert.equal(localCalls(), 0);
+  assert.deepEqual(delays, [500, 1100]);
+  assert.equal(result.fields.registration, "AB-123-CD");
+});
+
+test("gemini-first: short Retry-After is respected, long Retry-After falls back to the default backoff", async () => {
+  const delays: number[] = [];
+  ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+  let calls = 0;
+  responder = async () => (++calls === 1
+    ? new Response("slow down", { status: 429, headers: { "retry-after": "1" } })
+    : response(registration));
+  await extractDocument(IMAGE, "image/png");
+  assert.deepEqual(delays, [1000]);
+
+  events = []; delays.length = 0; calls = 0;
+  responder = async () => (++calls === 1
+    ? new Response("slow down", { status: 503, headers: { "retry-after": "120" } })
+    : response(registration));
+  await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 2);
+  assert.deepEqual(delays, [500]);
+});
+
+for (const status of [400, 401, 403, 404, 422, 500]) {
+  test("gemini-first: non-transient http_" + status + " is not retried and falls back to local OCR", async () => {
+    const delays: number[] = [];
+    ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+    responder = async () => new Response("error", { status });
+    const result = await extractDocument(IMAGE, "image/png");
+    assert.equal(count("gemini"), 1);
+    assert.deepEqual(delays, []);
+    assert.ok(count("rapidocr") >= 1);
+    assert.equal(result.fields.registration, "AB-123-CD");
+    assert.equal(visionLogs()[0].errorCode, "http_" + status);
+    assert.equal(visionLogs()[0].attempts, undefined);
+  });
+}
+
+test("gemini-first: exhausted transient retries fall back cleanly to local OCR", async () => {
+  const delays: number[] = [];
+  ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+  responder = async () => new Response("unavailable", { status: 503 });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 3);
+  assert.deepEqual(delays, [500, 1100]);
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.fields.registration, "AB-123-CD");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  assert.equal(visionLogs()[0].errorCode, "http_503");
+  assert.equal(visionLogs()[0].attempts, 3);
+  assert.equal(visionLogs()[0].localOcrFallbackReason, "error");
+});
+
+test("gemini-first: retries never exceed the overall Gemini time budget", async () => {
+  process.env.OCR_VISION_AI_TIMEOUT_MS = "1500";
+  const delays: number[] = [];
+  ai.setVisionAiRetrySleepForTests(async ms => { delays.push(ms); });
+  responder = async () => new Response("unavailable", { status: 503 });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 1);
+  assert.deepEqual(delays, []);
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+});
+
+test("gemini-first: SIV sheet flagged specialDocument but fully read by Gemini skips the slow local OCR", async () => {
+  reply(sivSheet);
+  const result = await extractDocument(IMAGE, "image/png", "synthetic.png", { role: "registration" });
+  assert.deepEqual(events, ["gemini"]);
+  assert.equal(localCalls(), 0);
+  assert.equal(result.engine, "vision-ai-fallback");
+  assert.equal(result.documentType, "registration");
+  assert.equal(result.fields.registration, "AB-123-CD");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  assert.equal(result.fields.formulaNumber, "2024AB12345");
+  assert.match(result.fields.holderIdentity, /EXEMPLE CLAIRE$/);
+  assert.equal(visionLogs()[0].reclassifiedFrom, "unknown");
+  assert.equal(visionLogs()[0].reclassifiedTo, "registration");
+  assert.equal(visionLogs()[0].localOcrSkipped, true);
+  assert.equal(visionLogs()[0].localOcrFallbackReason, null);
+});
+
+test("gemini-first: specialDocument with missing essential fields still uses local OCR", async () => {
+  reply({ documentType: "registration", detectedDocumentKind: "registration_certificate", registration: "AB-123-CD", specialDocument: true });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 1);
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  assert.equal(visionLogs()[0].localOcrFallbackReason, "special_document");
+});
+
+test("gemini-first: provisional WW registration flagged specialDocument keeps the local classification", async () => {
+  localText = ["CERTIFICAT PROVISOIRE D'IMMATRICULATION WW", "DATE DU CPI : 01/02/2026", "WW-123-AB", "VF1TEST0000000001"].join("\n");
+  reply({ ...registration, registration: "WW-123-AB", specialDocument: true });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.documentType, "provisional_registration");
+});
+
+test("gemini-first: multipleDocuments still runs local OCR and keeps Gemini fields", async () => {
+  localConfidence = 48;
+  localText = "E. VF1TEST0000000099";
+  reply({ ...registration, multipleDocuments: true });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.equal(count("gemini"), 1);
+  assert.ok(localCalls() >= 1);
+  assert.equal(visionLogs()[0].localOcrFallbackReason, "multiple_documents");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  assert.equal(result.fields.registration, "AB-123-CD");
+  assert.match(result.fields.holderIdentity, /EXEMPLE CLAIRE$/);
+  assert.equal(result.documentType, "registration");
+  assert.equal(result.engine, "vision-ai-fallback");
+});
+
+test("gemini-first merge: weak local reading never overwrites Gemini fields nor its reclassification", async () => {
+  const geminiFields = {
+    registration: "AB-123-CD", vin: "VF1TEST0000000001", formulaNumber: "2024AB12345",
+    holderIdentity: "MME EXEMPLE CLAIRE", holderAddress: "12 RUE DES LILAS 75002 PARIS",
+  };
+  const geminiConfidence = Object.fromEntries(Object.keys(geminiFields).map(key => [key, 92]));
+  const first: import("../lib/server/vision-ai-fallback").VisionAiFallbackResult = {
+    extraction: {
+      documentType: "registration", fields: geminiFields, fieldConfidence: geminiConfidence,
+      confidence: 92, warnings: [], reviewRequired: true as const,
+    },
+    used: true, outcome: "filled", triggeredReason: "always_mode", filledKeys: Object.keys(geminiFields),
+    provider: "gemini-api", model: "synthetic-model", mode: "always",
+    reclassifiedFrom: "unknown", reclassifiedTo: "registration",
+    requiresLocalOcr: "special_document",
+    geminiValidated: { documentType: "registration", fields: geminiFields, providerFields: { holderPersonType: "PHYSIQUE" } },
+  };
+  const weakLocal = {
+    documentType: "unknown" as const, fields: { vin: "VF1TEST0000000099" }, fieldConfidence: { vin: 48 },
+    confidence: 48, warnings: [], reviewRequired: true as const,
+  };
+  const merged = ai.mergeGeminiFirstWithLocal(weakLocal, first);
+  assert.equal(merged.used, true);
+  assert.equal(merged.extraction.documentType, "registration");
+  assert.equal(merged.extraction.fields.vin, "VF1TEST0000000001");
+  for (const [key, value] of Object.entries(geminiFields)) assert.equal(merged.extraction.fields[key], value, key);
+  assert.ok(merged.extraction.confidence >= 82);
+
+  const emptyLocal = { documentType: "unknown" as const, fields: {}, fieldConfidence: {}, confidence: 0, warnings: [], reviewRequired: true as const };
+  const fromEmpty = ai.mergeGeminiFirstWithLocal(emptyLocal, first);
+  assert.equal(fromEmpty.extraction.fields.vin, "VF1TEST0000000001");
+  assert.equal(fromEmpty.extraction.documentType, "registration");
+
+  // Une zone MRZ contrôlée (confiance 99) lue localement reste prioritaire.
+  const checkedLocal = {
+    documentType: "registration" as const, fields: { registration: "AB-123-CD" }, fieldConfidence: { registration: 99 },
+    confidence: 99, warnings: [], reviewRequired: true as const,
+  };
+  const checked = ai.mergeGeminiFirstWithLocal(checkedLocal, {
+    ...first,
+    geminiValidated: { documentType: "registration", fields: { ...geminiFields, registration: "GH-321-JK" }, providerFields: {} },
+  });
+  assert.equal(checked.extraction.fields.registration, "AB-123-CD");
+  assert.equal(checked.extraction.fields.vin, "VF1TEST0000000001");
+});
+
+// --- Revue PR #23 : multipleDocuments prioritaire et filtrage des champs Gemini sur pièce spécialisée ---
+
+test("gemini-first: specialDocument + multipleDocuments never skips local OCR", async () => {
+  reply({ ...sivSheet, multipleDocuments: true });
+  const result = await extractDocument(IMAGE, "image/png", "synthetic.png", { role: "registration" });
+  assert.equal(count("gemini"), 1);
+  assert.ok(localCalls() >= 1);
+  assert.equal(visionLogs()[0].localOcrSkipped, false);
+  assert.equal(visionLogs()[0].localOcrFallbackReason, "multiple_documents");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+});
+
+test("gemini-first: CPI WW detected locally never imports Gemini holderIdentity or formulaNumber", async () => {
+  localText = [
+    "CERTIFICAT PROVISOIRE D'IMMATRICULATION WW",
+    "DATE DU CPI : 01/02/2026",
+    "WW-123-AB",
+    "VF1TEST0000000001",
+  ].join("\n");
+  reply({
+    ...registration,
+    registration: "WW-123-AB",
+    holderIdentity: "MME EXEMPLE CLAIRE",
+    formulaNumber: "2024AB12345",
+    holderPersonType: "PHYSIQUE",
+    specialDocument: true,
+  });
+  const result = await extractDocument(IMAGE, "image/png");
+  assert.ok(count("rapidocr") >= 1);
+  assert.equal(result.documentType, "provisional_registration");
+  assert.equal(result.fields.holderIdentity, undefined);
+  assert.equal(result.fields.formulaNumber, undefined);
+  assert.equal(result.providerFields?.holderIdentity, undefined);
+  assert.equal(result.providerFields?.formulaNumber, undefined);
+  assert.equal(result.providerFields?.holderPersonType, undefined);
+  assert.equal(result.providerFields?.holderSiret, undefined);
+  assert.equal(result.fields.registration, "WW-123-AB");
+  assert.equal(result.fields.vin, "VF1TEST0000000001");
+  for (const doc of result.documents) {
+    assert.equal(doc.fields.holderIdentity, undefined);
+    assert.equal(doc.fields.formulaNumber, undefined);
+  }
+});
+
+test("gemini-first merge: specialized local types only receive the fields their own parser produces", async () => {
+  const geminiFields = {
+    registration: "WW-123-AB", vin: "VF1TEST0000000001", formulaNumber: "2024AB12345",
+    holderIdentity: "MME EXEMPLE CLAIRE", holderAddress: "12 RUE DES LILAS 75002 PARIS", firstRegistration: "2020-03-02",
+  };
+  const base: import("../lib/server/vision-ai-fallback").VisionAiFallbackResult = {
+    extraction: {
+      documentType: "registration", fields: geminiFields, fieldConfidence: {}, confidence: 92, warnings: [], reviewRequired: true as const,
+    },
+    used: true, outcome: "filled", triggeredReason: "always_mode", filledKeys: Object.keys(geminiFields),
+    provider: "gemini-api", model: "synthetic-model", mode: "always",
+    geminiValidated: {
+      documentType: "registration", fields: geminiFields,
+      providerFields: { holderPersonType: "PHYSIQUE", holderSiret: "12345678900012", certificateIssueDate: "2026-02-01" },
+    },
+  };
+  const cpi = ai.mergeGeminiFirstWithLocal({
+    documentType: "provisional_registration", fields: { registration: "WW-123-AB" }, fieldConfidence: { registration: 90 },
+    confidence: 90, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(cpi.extraction.documentType, "provisional_registration");
+  assert.equal(cpi.extraction.fields.holderIdentity, undefined);
+  assert.equal(cpi.extraction.fields.formulaNumber, undefined);
+  assert.equal(cpi.extraction.fields.holderAddress, undefined);
+  assert.equal(cpi.extraction.providerFields?.holderPersonType, undefined);
+  assert.equal(cpi.extraction.providerFields?.holderSiret, undefined);
+  assert.equal(cpi.extraction.fields.vin, "VF1TEST0000000001");
+  assert.equal(cpi.extraction.fields.firstRegistration, "2020-03-02");
+  assert.equal(cpi.extraction.providerFields?.certificateIssueDate, "2026-02-01");
+
+  const request = ai.mergeGeminiFirstWithLocal({
+    documentType: "registration_request", fields: {}, fieldConfidence: {}, confidence: 70, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(request.extraction.documentType, "registration_request");
+  assert.deepEqual(request.extraction.fields, {});
+
+  const purchase = ai.mergeGeminiFirstWithLocal({
+    documentType: "purchase_declaration", fields: { registration: "WW-123-AB" }, fieldConfidence: { registration: 90 },
+    confidence: 90, warnings: [], reviewRequired: true as const,
+  }, base);
+  assert.equal(purchase.extraction.fields.holderIdentity, undefined);
+  assert.equal(purchase.extraction.fields.formulaNumber, undefined);
+  assert.equal(purchase.extraction.fields.vin, "VF1TEST0000000001");
 });

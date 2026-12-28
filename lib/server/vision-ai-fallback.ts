@@ -68,6 +68,8 @@ export type VisionAiFallbackLog = {
   totalLatencyMs?: number;
   reclassifiedFrom?: string;
   reclassifiedTo?: string;
+  /** Nombre total de tentatives HTTP Gemini lorsque des erreurs transitoires ont été retentées. */
+  attempts?: number;
 };
 
 export type VisionAiFallbackOptions = {
@@ -84,6 +86,8 @@ export type VisionAiFallbackOptions = {
   ocrStatus?: "DONE" | "MANUAL_REQUIRED";
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
+  /** Injectable pour des tests déterministes (aucun délai réel). */
+  sleepImpl?: (ms: number) => Promise<void>;
   logger?: (entry: VisionAiFallbackLog) => void;
 };
 
@@ -182,7 +186,14 @@ const draftCallCounts = new Map<string, { count: number; updatedAt: number }>();
 const vertexTokenCache = new Map<string, { token: string; expiresAt: number }>();
 
 /** Resets in-memory per-draft counters and Vertex token cache (for unit tests). */
+let retrySleepForTests: ((ms: number) => Promise<void>) | null = null;
+/** Tests uniquement : remplace l'attente entre deux tentatives Gemini (aucun délai réel). */
+export function setVisionAiRetrySleepForTests(sleep: ((ms: number) => Promise<void>) | null): void {
+  retrySleepForTests = sleep;
+}
+
 export function resetVisionAiStateForTests(): void {
+  retrySleepForTests = null;
   draftCallCounts.clear();
   vertexTokenCache.clear();
 }
@@ -730,6 +741,38 @@ async function getVertexAccessToken(
   return data.access_token;
 }
 
+/** Erreurs Gemini transitoires : surcharge, limitation de débit, passerelle. Jamais 400/401/403/404/422 ni 500. */
+export const VISION_AI_TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+/** 1 appel + 2 nouvelles tentatives courtes au maximum. */
+export const VISION_AI_MAX_ATTEMPTS = 3;
+const VISION_AI_RETRY_BACKOFF_MS = [500, 1100];
+/** Un en-tête Retry-After n'est respecté que s'il reste court. */
+const VISION_AI_MAX_RETRY_AFTER_MS = 2_000;
+/** Temps minimal conservé pour la tentative suivante. */
+const VISION_AI_RETRY_MIN_ATTEMPT_MS = 1_500;
+
+export function isTransientVisionAiNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error) || error instanceof VisionFallbackError) return false;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return false;
+  const code = String((error as { code?: unknown }).code ?? (error.cause as { code?: unknown } | undefined)?.code ?? "");
+  if (/^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/.test(code)) return true;
+  // fetch (undici) signale une panne réseau par un TypeError "fetch failed".
+  return error instanceof TypeError || /fetch failed|network|socket hang up/i.test(error.message);
+}
+
+function retryAfterMs(response: Response): number | null {
+  const raw = response.headers.get("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return ms <= VISION_AI_MAX_RETRY_AFTER_MS ? ms : null;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 class VisionFallbackError extends Error {
   readonly code: string;
   constructor(code: string) {
@@ -1236,7 +1279,9 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
   const started = Date.now();
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const sleepImpl = options.sleepImpl ?? retrySleepForTests ?? defaultSleep;
   const logger = options.logger ?? defaultLogger;
+  let attempts = 0;
   const config = resolveVisionAiConfig(env);
   const mode = config.mode;
   const always = mode === "always";
@@ -1264,6 +1309,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       ...(errorCode ? { errorCode } : {}),
       mode,
       ...(reclassification ? { reclassifiedFrom: reclassification.from, reclassifiedTo: reclassification.to } : {}),
+      ...(attempts > 1 ? { attempts } : {}),
     };
     logger(entry);
     return {
@@ -1342,6 +1388,7 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
   }
 
   const controller = new AbortController();
+  const deadlineAt = Date.now() + config.timeoutMs;
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
 
   const locallyUnclassified = always && isLocallyUnclassified(options.localResult);
@@ -1382,15 +1429,39 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       headers["x-goog-api-key"] = config.apiKey!;
     }
 
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new VisionFallbackError(`http_${response.status}`);
+    // Tentatives courtes sur erreur transitoire (429/502/503/504, réseau), bornées par le délai global.
+    let response: Response;
+    for (;;) {
+      attempts++;
+      let transient = false;
+      let retryAfter: number | null = null;
+      try {
+        response = await fetchImpl(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted || attempts >= VISION_AI_MAX_ATTEMPTS || !isTransientVisionAiNetworkError(error)) throw error;
+        transient = true;
+        response = undefined as unknown as Response;
+      }
+      if (!transient) {
+        if (response.ok) break;
+        if (attempts >= VISION_AI_MAX_ATTEMPTS || !VISION_AI_TRANSIENT_HTTP_STATUSES.has(response.status)) {
+          throw new VisionFallbackError(`http_${response.status}`);
+        }
+        retryAfter = retryAfterMs(response);
+        try { await response.body?.cancel(); } catch { /* corps d'erreur ignoré */ }
+      }
+      const delay = retryAfter ?? VISION_AI_RETRY_BACKOFF_MS[Math.min(attempts - 1, VISION_AI_RETRY_BACKOFF_MS.length - 1)];
+      if (deadlineAt - Date.now() < delay + VISION_AI_RETRY_MIN_ATTEMPT_MS) {
+        if (!transient) throw new VisionFallbackError(`http_${response.status}`);
+        throw new VisionFallbackError("network_error");
+      }
+      await sleepImpl(delay);
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
     }
 
     let responseJson: unknown;
@@ -1477,9 +1548,11 @@ export async function applyVisionAiFallback(options: VisionAiFallbackOptions): P
       const supplemented = supplementGeminiFirst(validated, parsedPayload.supplementaryLines, idRole);
       const captured: ValidatedVision = { ...supplemented, ...(multipleBuyers ? { multipleBuyers: true } : {}) };
       const combined = mergeGeminiFirstData(options.localResult, captured);
-      const requiresLocalOcr = parsedPayload.specialDocument === true
-        ? "special_document" as const
-        : parsedPayload.multipleDocuments === true ? "multiple_documents" as const : undefined;
+      // Plusieurs pièces dans un même fichier priment : les autres pièces doivent être inspectées localement,
+      // même si Gemini signale aussi une pièce « spéciale ».
+      const requiresLocalOcr = parsedPayload.multipleDocuments === true
+        ? "multiple_documents" as const
+        : parsedPayload.specialDocument === true ? "special_document" as const : undefined;
       const hasData = Object.keys(captured.fields).length > 0 || Object.keys(captured.providerFields).length > 0;
       if (!hasData && !multipleBuyers) {
         const res = emit("no_gain", triggerEval.reason, [], validated.documentType);
@@ -1600,6 +1673,43 @@ function mergeGeminiFirstData(
   return { extraction, filledKeys: [...filled] };
 }
 
+/**
+ * Champs que l'analyseur local produit lui-même pour chaque pièce spécialisée.
+ * CPI WW : le titulaire provisoire (C.1) n'est pas l'ancien titulaire et le numéro d'ordre n'est pas une formule ;
+ * holderIdentity, formulaNumber, holderPersonType et holderSiret ne sont donc jamais repris de Gemini.
+ */
+const SPECIALIZED_LOCAL_FIELDS: Record<string, { fields: readonly string[]; providerFields: readonly string[] }> = {
+  provisional_registration: {
+    fields: ["registration", "vin", "firstRegistration"],
+    providerFields: ["cpiOrderNumber", "certificateIssueDate", "lastName", "firstName", "holderAddress"],
+  },
+  purchase_declaration: {
+    fields: ["registration", "vin"],
+    providerFields: ["purchaseRegistration", "purchaseVin", "purchaseProfessionalName", "purchaseProfessionalSiret"],
+  },
+  vehicle_record: {
+    fields: ["registration", "vin", "formulaNumber"],
+    providerFields: [],
+  },
+  // Demande manuscrite : l'analyseur local n'en tire aucune valeur.
+  registration_request: { fields: [], providerFields: [] },
+};
+
+function specializedCompatibleVision(localType: string, validated: ValidatedVision): ValidatedVision {
+  const allowed = SPECIALIZED_LOCAL_FIELDS[localType];
+  if (!allowed) return validated;
+  const pick = <T,>(source: Record<string, T> | undefined, keys: readonly string[]) =>
+    Object.fromEntries(Object.entries(source || {}).filter(([key]) => keys.includes(key)));
+  return {
+    ...validated,
+    fields: pick(validated.fields, allowed.fields),
+    providerFields: pick(validated.providerFields, allowed.providerFields),
+    checkedFields: pick(validated.checkedFields, allowed.fields),
+    checkedProviderFields: pick(validated.checkedProviderFields, allowed.providerFields),
+    multipleBuyers: false,
+  };
+}
+
 /** Reuse the first Gemini response after local OCR; never performs another API call. */
 export function mergeGeminiFirstWithLocal(
   local: DocumentExtraction,
@@ -1607,15 +1717,22 @@ export function mergeGeminiFirstWithLocal(
 ): { extraction: DocumentExtraction; used: boolean } {
   const validated = first.geminiValidated;
   if (!validated) return { extraction: local, used: false };
+  const specializedLocal = ["provisional_registration", "registration_request", "purchase_declaration", "vehicle_record"]
+    .includes(local.documentType);
+  // Une lecture locale vide, faible ou partielle ne doit jamais faire perdre les champs déjà validés par Gemini,
+  // y compris lorsque Gemini a demandé l'OCR local (special_document / multiple_documents).
+  // mergeGeminiFirstData conserve les champs locaux déterministes (>= 90, MRZ contrôlée à 99).
+  // Une pièce spécialisée reconnue localement ne reçoit de Gemini que les champs que son propre analyseur produit.
+  const compatible = specializedLocal ? specializedCompatibleVision(local.documentType, validated) : validated;
+  const merged = mergeGeminiFirstData(local, compatible);
+  const extraction: DocumentExtraction = { ...merged.extraction };
   // Specialized local classifications must not be overwritten by a generic Gemini reading.
-  if (["provisional_registration", "registration_request", "purchase_declaration", "vehicle_record"].includes(local.documentType))
-    return { extraction: local, used: false };
-  if (first.requiresLocalOcr) {
-    const localHasData = Object.keys(local.fields).length > 0 || Object.keys(local.providerFields || {}).length > 0;
-    if (localHasData || local.documentType !== "unknown") return { extraction: local, used: false };
-  }
-  const merged = mergeGeminiFirstData(local, validated);
-  return { extraction: merged.extraction, used: true };
+  if (specializedLocal) extraction.documentType = local.documentType;
+  else if (extraction.documentType === "unknown" && first.extraction.documentType !== "unknown" && first.used)
+    extraction.documentType = first.extraction.documentType;
+  if (specializedLocal && !merged.filledKeys.length) return { extraction: local, used: false };
+  const geminiHasData = Object.keys(validated.fields).length > 0 || Object.keys(validated.providerFields).length > 0;
+  return { extraction, used: !specializedLocal || geminiHasData };
 }
 
 export function writeVisionAiLog(entry: VisionAiFallbackLog): void {
