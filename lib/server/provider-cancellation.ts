@@ -13,6 +13,7 @@ import {
   evaluateBeforeWithdraw,
   isEligibleForPendingCancellation,
   withoutPendingAutoResubmit,
+  isRecoverableAutoResubmit,
 } from '../correction-resubmission';
 
 const leaseMs=5*60000;
@@ -157,9 +158,39 @@ export async function triggerPendingAutoResubmit(orderId:string):Promise<string|
  }
 }
 
+/**
+ * Reprise idempotente des renvois armés dont le retrait est déjà confirmé.
+ * Le renvoi repasse par triggerPendingAutoResubmit : prise atomique du brouillon,
+ * contrôle de version et clé d'idempotence empêchent tout doublon.
+ */
+export async function recoverConfirmedAutoResubmits(limit=10):Promise<number>{
+ const drafts=await db.whatsAppDraft.findMany({
+  where:{status:'OPEN',orderId:null,replacesOrderId:{not:null}},
+  orderBy:{updatedAt:'asc'},take:200,
+ });
+ const armed=drafts.filter(d=>canAutoResubmitDraft(d));
+ if(!armed.length)return 0;
+ const confirmed=await db.providerCancellation.findMany({
+  where:{status:'CONFIRMED',orderId:{in:armed.map(d=>d.replacesOrderId!)},order:{status:'CANCELLED'}},
+  select:{orderId:true,status:true,order:{select:{status:true}}},
+ });
+ const byOrder=new Map(armed.map(d=>[d.replacesOrderId!,d]));
+ let recovered=0;
+ for(const c of confirmed){
+  if(recovered>=limit)break;
+  const draft=byOrder.get(c.orderId)??null;
+  if(!isRecoverableAutoResubmit(c,c.order,draft))continue;
+  await triggerPendingAutoResubmit(c.orderId);
+  recovered++;
+ }
+ return recovered;
+}
+
 export async function processProviderCancellation(
   options?:{orderId?:string;skipAutoResubmit?:boolean},
-):Promise<ProcessProviderCancellationResult>{
+):Promise<ProcessProviderCancellationResult&{recovered?:number}>{
+ // Seulement sur le passage planifié : l'appel ciblé depuis la validation renvoie lui-même.
+ const recovered=options?.orderId?0:await recoverConfirmedAutoResubmits().catch(()=>0);
  const now=new Date(),expired=new Date(Date.now()-leaseMs);
  await db.providerCancellation.updateMany({where:{status:'SENDING',lockedAt:{lt:expired}},data:{status:'UNCERTAIN',lockedAt:null,nextCheckAt:now,error:'Retrait à vérifier ; aucune répétition du retrait.'}});
  const claim=await serializable(async tx=>{

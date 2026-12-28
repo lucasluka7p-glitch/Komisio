@@ -137,3 +137,34 @@ export function evaluateAfterWithdraw(params: {
   }
   return { outcome: 'UNCERTAIN', reason: CANCELLATION_UNCERTAIN_MESSAGE };
 }
+
+/**
+ * Renvoi financé (PREPAID, même dossier) : un retrait refusé par SIV24 ne bloque pas,
+ * car le dossier suit alors son cours normal jusqu'à un éventuel refus définitif.
+ * Tout autre état de retrait (en cours, incertain, confirmé) bloque le renvoi.
+ */
+export function fundedRetryCancellationAllowed(
+  cancellation: { status: string } | null | undefined,
+): boolean {
+  return !cancellation || cancellation.status === 'REFUSED';
+}
+
+/**
+ * Reprise après interruption : le retrait est confirmé mais le brouillon de correction
+ * armé n'a pas encore été renvoyé (redémarrage entre la confirmation et le renvoi).
+ */
+export function isRecoverableAutoResubmit(
+  cancellation: { status: string },
+  order: { status: string },
+  draft: {
+    status: string;
+    version: number;
+    reviewedVersion: number | null;
+    replacesOrderId: string | null;
+    orderId: string | null;
+    ocrState: unknown;
+  } | null,
+): boolean {
+  if (cancellation.status !== 'CONFIRMED' || order.status !== 'CANCELLED' || !draft) return false;
+  return canAutoResubmitDraft(draft) !== null;
+}

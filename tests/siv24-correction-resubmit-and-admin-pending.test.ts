@@ -8,6 +8,8 @@ import {
   readPendingAutoResubmit,
   withPendingAutoResubmit,
   withoutPendingAutoResubmit,
+  fundedRetryCancellationAllowed,
+  isRecoverableAutoResubmit,
   CANCELLATION_REFUSED_COMPLETED,
   CANCELLATION_REFUSED_IN_PROGRESS,
 } from '../lib/correction-resubmission';
@@ -159,4 +161,32 @@ test('compteur « En attente » = éléments listés (dossiers + brouillons)', (
   const drafts = [{ status: 'OPEN', orderId: null }, { status: 'SUBMITTING', orderId: null }, { status: 'SUBMITTED', orderId: 'o' }, { status: 'CANCELLED', orderId: null }];
   const listed = orders.filter(isPendingOrder).length + drafts.filter(isPendingDraft).length;
   assert.equal(listed, 5 + 2);
+});
+
+test('renvoi financé : autorisé sans retrait ou après un retrait REFUSED, bloqué sinon', () => {
+  assert.equal(fundedRetryCancellationAllowed(null), true);
+  assert.equal(fundedRetryCancellationAllowed(undefined), true);
+  assert.equal(fundedRetryCancellationAllowed({ status: 'REFUSED' }), true);
+  for (const status of ['PENDING', 'WAITING_REFERENCE', 'UNCERTAIN', 'SENDING', 'CONFIRMED'])
+    assert.equal(fundedRetryCancellationAllowed({ status }), false, status);
+});
+
+test('reprise cron : retrait confirmé + brouillon ouvert encore armé à la même version', () => {
+  const cancelled = { status: 'CANCELLED' };
+  assert.equal(isRecoverableAutoResubmit({ status: 'CONFIRMED' }, cancelled, armedDraft), true);
+  for (const status of ['PENDING', 'WAITING_REFERENCE', 'UNCERTAIN', 'SENDING', 'REFUSED'])
+    assert.equal(isRecoverableAutoResubmit({ status }, cancelled, armedDraft), false, status);
+  assert.equal(isRecoverableAutoResubmit({ status: 'CONFIRMED' }, { status: 'PROCESSING' }, armedDraft), false);
+});
+
+test('reprise cron idempotente : rien si déjà soumis, annulé, modifié ou non armé', () => {
+  const confirmed = { status: 'CONFIRMED' }, cancelled = { status: 'CANCELLED' };
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, null), false);
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, { ...armedDraft, status: 'SUBMITTED', orderId: 'replacement' }), false);
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, { ...armedDraft, status: 'SUBMITTING' }), false);
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, { ...armedDraft, status: 'CANCELLED' }), false);
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, { ...armedDraft, version: 4, reviewedVersion: 4 }), false, 'version plus récente');
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, { ...armedDraft, reviewedVersion: null }), false);
+  const consumed = { ...armedDraft, ocrState: withoutPendingAutoResubmit(armedDraft.ocrState) };
+  assert.equal(isRecoverableAutoResubmit(confirmed, cancelled, consumed), false, 'intention déjà consommée ou effacée');
 });

@@ -2,6 +2,7 @@ import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmiss
 import type {Prisma} from '@prisma/client';
 import {z} from 'zod';
 import {correctionSource} from './correction-policy';
+import {fundedRetryCancellationAllowed} from '../correction-resubmission';
 import {HttpError} from './http';
 import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {fieldDefinition} from './validation';
@@ -30,7 +31,7 @@ export async function retryFundedOrder(tx:Prisma.TransactionClient,id:string,ver
   const reservation=await tx.orderWalletReservation.findUnique({where:{orderId:order.id}});
   if(state!=='replaceable'||order.billingMode!=='PREPAID'||order.serviceId!==draft.serviceId||
     (!order.paidAt&&reservation?.status!=='RESERVED')||order.presidentSivSubmissions.length!==1||
-    await tx.providerCancellation.findUnique({where:{orderId:order.id}}))
+    !fundedRetryCancellationAllowed(await tx.providerCancellation.findUnique({where:{orderId:order.id},select:{status:true}})))
     throw new HttpError(409,'Le refus ou le règlement doit être confirmé avant renvoi. Aucun nouveau débit.');
   const connection=await tx.presidentSivConnection.findUniqueOrThrow({where:{id:'platform'}});
   const row=await tx.presidentSivSubmission.findFirst({where:{orderId:order.id,configVersion:connection.configVersion}});
