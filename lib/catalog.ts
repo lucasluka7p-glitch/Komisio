@@ -75,6 +75,7 @@ export type Order = {
   providerFeedback?: Attachment[];
   fields: Record<string, string>;
   note?: string;
+  customerErrorExplanation?: { family: string; kind: string; title: string; text: string; escalate: boolean; source: string };
   deliverable?: Attachment;
   deliverables?: Attachment[];
   deliveryLabel?: string;

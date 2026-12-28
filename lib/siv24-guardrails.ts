@@ -77,6 +77,8 @@ export type SubmissionIdentity = {
   vin: string;
   holder: string;
   formula: string;
+  /** SIREN (9 chiffres) ou SIRET (14 chiffres) de l'ancien titulaire, chiffres uniquement, jamais tronqué. */
+  holderIdentifier: string;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -103,6 +105,30 @@ function normalizeCode(value: string): string {
 
 function normalizeHolder(value: string): string {
   return comparableText(value).replace(/s+/g, ' ').trim();
+}
+
+/**
+ * Identifiant entreprise de l'ancien titulaire. On compare la valeur complète :
+ * passer de 14 chiffres (SIRET) à 9 chiffres (SIREN), ou l'inverse, est une vraie modification
+ * même si les 9 premiers chiffres coïncident.
+ */
+function formerHolderIdentifier(payload: Record<string, unknown>, source: Record<string, unknown>, overrides: Record<string, unknown>): string {
+  const candidates: unknown[] = [
+    asRecord(payload.ancienTitulaire).siret,
+    asRecord(payload.titulaire).siret,
+    payload.siret,
+    asRecord(payload.declarationAchat).siretProfessionnel,
+    asRecord(payload.declarationCession).siren,
+    overrides.ancienSiret,
+    overrides.titulaireSiret,
+    overrides.holderSiret,
+    source.holderSiret,
+  ];
+  for (const value of candidates) {
+    const digits = typeof value === 'string' ? value.replace(/\D/g, '') : typeof value === 'number' ? String(value) : '';
+    if (digits) return digits;
+  }
+  return '';
 }
 
 function identityFromPerson(node: unknown): string {
@@ -207,6 +233,7 @@ export function extractSubmissionIdentity(input: {
     vin: normalizeCode(rawVin),
     holder: normalizeHolder(rawHolder),
     formula: normalizeCode(rawFormula),
+    holderIdentifier: formerHolderIdentifier(payload, source, overrides),
   };
 }
 
@@ -222,7 +249,8 @@ export function compareResubmissionIdentity(
     candidate.plate === previous.plate &&
     candidate.vin === previous.vin &&
     candidate.holder === previous.holder &&
-    candidate.formula === previous.formula;
+    candidate.formula === previous.formula &&
+    (candidate.holderIdentifier || '') === (previous.holderIdentifier || '');
   return { identical, matched: candidate };
 }
 
@@ -235,6 +263,7 @@ export function identicalResubmissionMessage(
     matched.vin ? `VIN ${matched.vin}` : null,
     matched.holder ? `titulaire ${matched.holder}` : null,
     matched.formula ? `formule ${matched.formula}` : null,
+    matched.holderIdentifier ? 'identifiant entreprise du titulaire' : null,
   ]
     .filter(Boolean)
     .join(', ');

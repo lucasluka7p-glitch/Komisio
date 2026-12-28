@@ -6,6 +6,7 @@ import { orderInclude, customerOrderInclude } from "@/lib/server/orders";
 import { queueAdmins } from "@/lib/server/telegram";
 import { queueProcessingSupplement } from '@/lib/server/processing-destination';
 import { directProcessingEnabled } from '@/lib/server/workflow';
+import { customerSiv24Explanation } from '@/lib/server/siv24-error-context';
 export const GET = handle(
   async (request: Request, context: { params: Promise<{ id: string }> }) => {
     const user = await requireUser(request);
@@ -15,7 +16,8 @@ export const GET = handle(
       include: user.role==='ADMIN'?orderInclude:customerOrderInclude,
     });
     if (!order) throw new HttpError(404, "Dossier introuvable");
-    return json({...order,quotesPaused:await directProcessingEnabled()});
+    const customerErrorExplanation=await customerSiv24Explanation(order.id,'web',{deterministicOnly:true});
+    return json({...order,quotesPaused:await directProcessingEnabled(),...(customerErrorExplanation?{customerErrorExplanation}:{})});
   },
 );
 export const PATCH = handle(

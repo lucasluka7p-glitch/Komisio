@@ -18,7 +18,7 @@ type Portal = {
     responseAvailable: boolean;
     status: OrderStatus;
     updatedAt: string;
-    events: {status:OrderStatus;createdAt:string;note?:string|null}[];
+    events: {status:OrderStatus;createdAt:string;note?:string|null}[];customerErrorExplanation?:{text:string}|null;
     documents: {id:string;fileName:string;kind:string}[];
   } | null;
 };
@@ -163,7 +163,7 @@ export function DossierPortal({id}:{id:string}) {
         {toast&&<p role={toast.error?'alert':'status'}>{toast.message}</p>}
         {order&&<section className="panel dossier-portal-card">
           <h2>{portal?.readOnly?'Justificatif PDF':'Réponse et justificatifs'}</h2>
-          {(order.responseAvailable||complement)&&note&&<p className="dossier-portal-note">{note}</p>}
+          {order.customerErrorExplanation?.text?<p className="dossier-portal-note" style={{whiteSpace:'pre-line'}}>{order.customerErrorExplanation.text}</p>:(order.responseAvailable||complement)&&note&&<p className="dossier-portal-note">{note}</p>}
           {!order.responseAvailable&&!complement&&<p>Aucun retour pour le moment. Revenez sur ce même lien pour le consulter.</p>}
           {complement&&<div className="dossier-complement">
             <h3>Reprendre ce dossier</h3>

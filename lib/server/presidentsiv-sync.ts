@@ -5,6 +5,7 @@ import {recordSignal} from './operations-signals';
 import {providerFailureSignal} from '../operations-signals';
 import {feedbackState,isProviderFailure,providerFeedbackKey,providerFailureNote} from '../provider-feedback';
 import {publishProviderFeedback} from './provider-feedback';
+import {customerSiv24Explanation} from './siv24-error-context';
 import {randomUUID,createHash} from 'node:crypto';
 import {db,serializable} from './db';
 import {classifyAndPersistOrderInTx} from './order-error-cause';
@@ -181,6 +182,11 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     catch{feedbackImageError='Capture fournisseur momentanément indisponible. Le motif a été conservé ; nouvelle vérification programmée.';}
    }
   }
+  // Explication client calculée hors transaction (appel Gemini borné, fallback déterministe garanti).
+  let customerExplanation:string|null=null;
+  if(isProviderFailure(snapshot.status)){
+   try{customerExplanation=(await customerSiv24Explanation(row.orderId,'whatsapp',{snapshot:{externalStatus:snapshot.status,externalError:snapshot.error}}))?.text??null;}catch{customerExplanation=null;}
+  }
   await serializable(async tx=>{
    stage='read';
    const current=await tx.presidentSivSubmission.findUniqueOrThrow({where:{id:row.id}}),order=await tx.order.findUniqueOrThrow({where:{id:row.orderId},include:{user:true,walletReservation:true,originalDocument:true}});
@@ -228,14 +234,14 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     }
    }else if(snapshot.status==='COMPLETED'&&order.status==='COMPLETED'&&!current.reviewRequired&&!receiptTemporarilyUnavailable){await publishOrderDeliverables(tx,order.id,Object.values(docs),order.userId);}
    else if(active&&action&&(statusChanged||current.externalError!==snapshot.error||order.status!=='ACTION_REQUIRED')){
-    await tx.order.update({where:{id:order.id},data:{status:'ACTION_REQUIRED',events:{create:{status:'ACTION_REQUIRED',actorId:order.userId,note:isProviderFailure(snapshot.status)?providerFailureNote(order,snapshot.error,false,snapshot.status!):snapshot.error||'Vérification demandée par le fournisseur.'}}}});
+    await tx.order.update({where:{id:order.id},data:{status:'ACTION_REQUIRED',events:{create:{status:'ACTION_REQUIRED',actorId:order.userId,note:isProviderFailure(snapshot.status)?(customerExplanation||providerFailureNote(order,snapshot.error,false,snapshot.status!)):snapshot.error||'Vérification demandée par le fournisseur.'}}}});
     if(!isProviderFailure(snapshot.status))await queueCustomerNotification(tx,order.user,`⚠️ Dossier #${order.number} · Vérification nécessaire.\nL’équipe vérifie le retour du fournisseur.`,undefined,undefined,undefined,order.id);
    }else if(active&&statusChanged&&snapshot.status==='RUNNING'){
     await tx.orderEvent.create({data:{orderId:order.id,status:order.status,actorId:order.userId,note:'Traitement en cours chez le fournisseur.'}});
     await queueCustomerNotification(tx,order.user,`📋 Dossier #${order.number} · En cours de traitement.`,undefined,undefined,undefined,order.id);
    }
    stage='feedback';
-   const nextFeedback=active&&isProviderFailure(snapshot.status)?await publishProviderFeedback(tx,{submissionId:row.id,previous:current.feedbackState,order,status:snapshot.status!,error:snapshot.error,image:feedbackImage}):isProviderFailure(snapshot.status)?feedbackState(current.feedbackState):{};
+   const nextFeedback=active&&isProviderFailure(snapshot.status)?await publishProviderFeedback(tx,{submissionId:row.id,previous:current.feedbackState,order,status:snapshot.status!,error:snapshot.error,image:feedbackImage,explanation:customerExplanation}):isProviderFailure(snapshot.status)?feedbackState(current.feedbackState):{};
    const terminal=['COMPLETED','FAILED','REFUSED','CANCELLED'].includes(snapshot.status!);
    // "Terminé" is detected by the polling worker, not a supplier webhook. A single
    // fast confirmation handles the brief gap between status and a readable file.

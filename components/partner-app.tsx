@@ -2309,7 +2309,17 @@ function OrderDetail({
   const receipts=order.deliverables?.filter(file=>file.fieldKey==='supplier_receipt')||[];
   const success=order.status==='COMPLETED'&&receipts.length>0;
   const latestProof=order.providerFeedback?.filter(file=>file.fieldKey==='provider_feedback').at(-1);
-  const failure=order.status==='ACTION_REQUIRED'&&!!(latestProof||order.note?.includes('Motif :'));
+  const explanation=order.customerErrorExplanation;
+  const [hybridText,setHybridText]=useState<string|null>(null);
+  useEffect(()=>{
+    setHybridText(null);
+    if(!live||!explanation||explanation.kind==='waiting')return;
+    let cancelled=false;
+    api('/api/orders/'+order.id+'/error-explanation').then((data:{explanation?:{text?:string}|null})=>{if(!cancelled&&data?.explanation?.text)setHybridText(data.explanation.text);}).catch(()=>{});
+    return ()=>{cancelled=true;};
+  },[live,order.id,explanation?.text]);
+  const explanationText=hybridText||explanation?.text||'';
+  const failure=order.status==='ACTION_REQUIRED'&&!!(latestProof||order.note?.includes('Motif :')||(explanation&&explanation.kind!=='waiting'));
   function download(d: Attachment) {
     if (live) {
       const a = document.createElement("a");
@@ -2352,11 +2362,11 @@ function OrderDetail({
           </div>
         ))}
       </div>
-      {(success||failure)&&<section className={'web-result'+(failure?' negative':'')} aria-live="polite">
-        <strong>{success?'✅ Accusé positif':order.note?.includes('Vérification en cours')?'⚠️ Vérification en cours':'❌ Accusé négatif'}</strong>
+      {(success||failure||(explanation?.kind==='waiting'&&!success))&&<section className={'web-result'+(failure?' negative':'')} aria-live="polite">
+        <strong>{success?'✅ Accusé positif':explanation&&!success?(explanation.kind==='refusal'?'❌ Accusé négatif':'⚠️ '+explanation.title):order.note?.includes('Vérification en cours')?'⚠️ Vérification en cours':'❌ Accusé négatif'}</strong>
         <span className="web-result-plate">{[order.fields.registration,order.customerName].filter(Boolean).join(' · ')}</span>
         <p>{success?'Votre démarche est terminée. Téléchargez et conservez votre justificatif.':
-           order.note?.includes('Motif :')?order.note.slice(order.note.indexOf('Motif :')).split('\nPour transmettre')[0]:'Consultez la capture et les indications de votre équipe.'}</p>
+           explanationText&&!success?<span style={{whiteSpace:'pre-line'}}>{explanationText}</span>:order.note?.includes('Motif :')?order.note.slice(order.note.indexOf('Motif :')).split('\nPour transmettre')[0]:'Consultez la capture et les indications de votre équipe.'}</p>
         {failure&&latestProof&&live&&<a href={'/api/documents/'+latestProof.id+'?preview=1'} target="_blank" rel="noopener noreferrer">
           <img alt="Agrandir la capture du retour fournisseur" src={'/api/documents/'+latestProof.id+'?preview=1'}/>
         </a>}
