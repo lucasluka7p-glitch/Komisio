@@ -1,7 +1,8 @@
 import {compareResubmissionIdentity,extractSubmissionIdentity,identicalResubmissionMessage,MANUAL_OCR_REGISTRATION_MESSAGE} from '../siv24-guardrails';
 import {retryFundedOrder} from './funded-correction';
 import {correctionSource} from './correction-policy';
-import {requestProviderCancellation} from './provider-cancellation';
+import {processProviderCancellation,requestProviderCancellation} from './provider-cancellation';
+import {withPendingAutoResubmit,withoutPendingAutoResubmit} from '../correction-resubmission';
 import {ownershipPrompt,sameHolder} from '../ownership-review';
 import {recordSignal} from './operations-signals';
 import {enrichWhatsAppVehicle} from './provider-lookup';
@@ -190,25 +191,66 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
       }
     }
   }
+  let replacementState:string|null=null;
+  let nextOcrState:Prisma.JsonObject={...((current.ocrState||{}) as Prisma.JsonObject)};
   if(current.replacesOrderId){
     if(automatic)throw new HttpError(409,'Confirmez le renvoi après vérification.');
     const owner=await db.user.findUniqueOrThrow({where:{id:current.userId},select:{disabled:true,accessReady:true}});
     if(owner.disabled||!owner.accessReady)throw new HttpError(403,'Accès client indisponible. Le compte client doit être actif avant le renvoi.');
-    const {state}=await correctionSource(db,current.replacesOrderId,current.userId);
-    if(state==='pending'&&view.pricing.fundedOrderNumber)throw new HttpError(409,'Règlement conservé. Attendez la confirmation du refus avant de renvoyer ce dossier.');
-    if(state==='pending'){
-      const cancellation=await requestProviderCancellation(current.replacesOrderId,current.userId,actorId);
-      if(cancellation.status!=='CONFIRMED')throw new HttpError(409,cancellation.text+' Corrections conservées. Après confirmation du retrait, vérifiez puis validez à nouveau.');
+    const source=await correctionSource(db,current.replacesOrderId,current.userId);
+    replacementState=source.state;
+    if(replacementState==='pending'){
+      const armedState=withPendingAutoResubmit(nextOcrState,{
+        version,
+        actorId,
+        admin,
+        viaDossierLink,
+        requestedAt:new Date().toISOString(),
+      }) as Prisma.JsonObject;
+      const armed=await db.whatsAppDraft.updateMany({
+        where:{id,status:'OPEN',version,reviewedVersion:version},
+        data:{ocrState:armedState},
+      });
+      if(!armed.count)throw new HttpError(409,'Le brouillon a changé. Actualisez le récapitulatif.');
+      nextOcrState=armedState;
+      let cancellation:Awaited<ReturnType<typeof requestProviderCancellation>>;
+      try{
+        cancellation=await requestProviderCancellation(current.replacesOrderId,current.userId,actorId,{allowPrepaidReserved:true});
+      }catch(error){
+        // Retrait impossible (règlement à vérifier, dossier terminé…) : aucune intention de renvoi automatique ne doit rester armée.
+        await db.whatsAppDraft.updateMany({where:{id,status:'OPEN',version},data:{ocrState:withoutPendingAutoResubmit(nextOcrState) as Prisma.InputJsonValue}});
+        throw error;
+      }
+      let finalStatus=cancellation.status;
+      let finalText=cancellation.text;
+      if(finalStatus==='PENDING'){
+        const step=await processProviderCancellation({orderId:current.replacesOrderId,skipAutoResubmit:true});
+        if(step.status==='CONFIRMED')finalStatus='CONFIRMED';
+        else if(step.status==='REFUSED'){finalStatus='REFUSED';finalText=step.error||'Annulation refusée par le fournisseur.';}
+        else if(step.status&&step.status!=='IDLE'){finalStatus=step.status;if(step.error)finalText=step.error;}
+      }
+      if(finalStatus==='CONFIRMED'){
+        replacementState=(await correctionSource(db,current.replacesOrderId,current.userId)).state;
+      }else if(finalStatus==='REFUSED'){
+        await db.whatsAppDraft.updateMany({
+          where:{id,status:'OPEN',version},
+          data:{ocrState:withoutPendingAutoResubmit(nextOcrState) as Prisma.InputJsonValue},
+        });
+        throw new HttpError(409,finalText+' Aucun dossier de remplacement n’a été envoyé.');
+      }else{
+        throw new HttpError(409,finalText+' Aucun second dossier n’a encore été envoyé ; dès confirmation du retrait par SIV24, la version corrigée sera renvoyée automatiquement.');
+      }
     }
   }
   // P1 : « valider » après affichage du récapitulatif vaut confirmation explicite des lectures VIN / C.1 signalées.
   if(!automatic&&(view.provider as {criticalReadingConfirmationRequired?:boolean}|null)?.criticalReadingConfirmationRequired){
-    await db.whatsAppDraft.updateMany({where:{id,status:'OPEN',version},data:{ocrState:{...((current.ocrState||{}) as Prisma.JsonObject),criticalConflictsConfirmedVersion:version}}});
+    nextOcrState={...nextOcrState,criticalConflictsConfirmedVersion:version};
+    await db.whatsAppDraft.updateMany({where:{id,status:'OPEN',version},data:{ocrState:nextOcrState}});
   }
   const claimed = await db.whatsAppDraft.updateMany({ where: { id, status: 'OPEN', version, reviewedVersion: version }, data: { status: 'SUBMITTING' } });
   if (!claimed.count) throw new HttpError(409, 'Dépôt déjà en cours. Consultez son état avant de réessayer.');
   try {
-    if(current.replacesOrderId&&view.pricing.fundedOrderNumber){
+    if(current.replacesOrderId&&view.pricing.fundedOrderNumber&&replacementState==='replaceable'){
       const orderId=await serializable(tx=>retryFundedOrder(tx,id,version));
       return {...await getWhatsAppDraft(id,admin?undefined:actorId),orderId};
     }
@@ -230,7 +272,7 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
     const order = await createOrder(view.draft.userId, input, { whatsappBindingId: view.draft.bindingId, draftId:view.draft.id,automatic,
       adminCorrectionActorId:admin && current.replacesOrderId && !viaDossierLink && !automatic ? actorId : undefined });
     await serializable(async (tx) => {
-      await tx.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: order.id } });
+      await tx.whatsAppDraft.update({ where: { id }, data: { status: 'SUBMITTED', orderId: order.id, ocrState: withoutPendingAutoResubmit(nextOcrState) as Prisma.InputJsonValue } });
       await classifyAndPersistOrderInTx(tx, order.id);
     });
     return { ...(await getWhatsAppDraft(id, admin ? undefined : actorId)), orderId: order.id };

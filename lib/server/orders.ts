@@ -150,8 +150,12 @@ export async function createOrder(
     let correctionRoute=null;
     if(draft?.replacesOrderId){
       const {order:previous,state}=await correctionSource(tx,draft.replacesOrderId,userId);
+      const directMode=await directProcessingEnabled(tx);
+      const billingCompatible=previous.billingMode==='DIRECT'
+        ? directMode
+        : state==='withdrawn'&&!previous.paidAt&&previous.walletReservation?.status==='RELEASED';
       if(channel?.automatic||!(draft.ocrState as {correctionReady?:boolean}).correctionReady||
-         previous.serviceId!==service.id||previous.billingMode!=='DIRECT'||!await directProcessingEnabled(tx))
+         previous.serviceId!==service.id||!billingCompatible)
         throw new HttpError(409,'Vérifiez le mode de traitement et les corrections avant renvoi.');
       if(state==='pending')throw new HttpError(409,'Le retrait du dossier précédent doit être confirmé.');
       if(webCorrection){

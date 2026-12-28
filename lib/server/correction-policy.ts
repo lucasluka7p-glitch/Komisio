@@ -4,6 +4,7 @@ import {rejectedBeforeCreation} from '../provider-billing';
 
 export const correctionInclude={
   documents:{where:{kind:'DELIVERABLE'},select:{id:true}},
+  walletReservation:{select:{status:true,amountCents:true}},
   presidentSivSubmissions:{orderBy:{createdAt:'desc'},select:{
     status:true,externalStatus:true,externalReference:true,importedReceipts:true,
     responseHttpStatus:true,responseCode:true,attempts:true,

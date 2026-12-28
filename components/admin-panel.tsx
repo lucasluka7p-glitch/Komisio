@@ -48,6 +48,7 @@ import {
 } from "@/lib/catalog";
 import { Modal, Status } from "@/components/ui";
 import "./admin.css";
+import { PENDING_FILTER, isPendingOrder, orderWaitingReason } from "@/lib/admin-pending";
 
 type Props = {
   onCorrected?:()=>void;
@@ -159,6 +160,24 @@ const exportCsv = (name: string, rows: unknown[][]) => {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 };
 
+
+/** Même normalisation que la liste principale des dossiers (numéro, prestation, montant, pièces). */
+function mapPendingOrder(o: any): Order & { waitingReason?: string } {
+  const docs = o.documents || [];
+  const deliveries = docs.filter((d: any) => d.kind === "DELIVERABLE").map((d: any) => ({ ...d, name: d.fileName, type: d.mimeType }));
+  return {
+    ...o,
+    reference: String(o.number ?? o.reference ?? o.id.slice(-5)),
+    serviceTitle: o.serviceName || o.service?.name || o.serviceTitle,
+    amount: o.priceCents ?? o.amountCents ?? o.amount,
+    documents: docs.filter((d: any) => d.kind === "ATTACHMENT" || !d.kind).map((d: any) => ({ ...d, name: d.fileName || d.originalName || d.name, type: d.mimeType || d.type })),
+    deliverables: deliveries,
+    deliverable: deliveries.at(-1),
+    note: [...(o.events || [])].reverse().find((e: any) => e.note)?.note || o.note,
+    userName: o.user?.firstName || o.userName,
+  };
+}
+
 export default function AdminPanel({
   onCorrected,
   services,
@@ -174,6 +193,28 @@ export default function AdminPanel({
   const [tab, setTab] = useState<Tab>("overview");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  type PendingDraftRow = {
+    pendingKind: "draft"; id: string; draftId: string; number: number; status: string;
+    replacesOrderId: string | null; customerName: string; serviceName: string;
+    userId: string; user?: { firstName?: string }; createdAt: string; waitingReason: string;
+  };
+  const [pendingOrders, setPendingOrders] = useState<(Order & { waitingReason?: string })[] | null>(null);
+  const [pendingDrafts, setPendingDrafts] = useState<PendingDraftRow[]>([]);
+  const [pendingError, setPendingError] = useState("");
+  useEffect(() => {
+    if (!isLive) return;
+    const controller = new AbortController();
+    const load = () => api("/api/admin/orders/pending", { signal: controller.signal })
+      .then((data) => {
+        setPendingOrders((data.orders || []).map(mapPendingOrder));
+        setPendingDrafts(data.drafts || []);
+        setPendingError("");
+      })
+      .catch((error: Error) => { if (!controller.signal.aborted) setPendingError(error.message); });
+    void load();
+    const timer = window.setInterval(() => void load(), 30000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [isLive, orders]);
   const [selected, setSelected] = useState<Order | null>(null);
   const [nextStatus, setNextStatus] = useState<OrderStatus>("PROCESSING");
   const [note, setNote] = useState("");
@@ -323,7 +364,22 @@ export default function AdminPanel({
   const needsAction = orders.filter(
     (o) => o.status === "ACTION_REQUIRED",
   ).length;
-  const shownOrders = orders.filter(
+  const matchesQuery = (o: { reference?: string | number; customerName?: string; serviceTitle?: string; userName?: string; fields?: Record<string, string> }) =>
+    `${o.reference ?? ""} ${o.customerName ?? ""} ${o.serviceTitle ?? ""} ${o.userName ?? ""} ${Object.values(o.fields || {}).join(" ")}`
+      .toLocaleLowerCase("fr")
+      .includes(query.toLocaleLowerCase("fr"));
+  // Source « En attente » : liste serveur dédiée (sans la limite des 500 derniers dossiers) ; repli local sinon.
+  const pendingSource: (Order & { waitingReason?: string })[] = isLive && pendingOrders
+    ? pendingOrders
+    : orders.filter((o) => isPendingOrder(o)).map((o) => ({ ...o, waitingReason: orderWaitingReason({ status: o.status, billingMode: o.billingMode, lastNote: o.note }) }));
+  const shownPendingOrders = pendingSource.filter(matchesQuery);
+  const shownPendingDrafts = (isLive ? pendingDrafts : []).filter((d) =>
+    `#${d.number} ${d.customerName || ""} ${d.serviceName || ""} ${d.user?.firstName || ""}`.toLocaleLowerCase("fr").includes(query.toLocaleLowerCase("fr")),
+  );
+  const pendingCount = shownPendingOrders.length + shownPendingDrafts.length;
+  const pendingTotal = pendingSource.length + (isLive ? pendingDrafts.length : 0);
+  const pendingView = filter === PENDING_FILTER;
+  const shownOrders = pendingView ? shownPendingOrders : orders.filter(
     (o) =>
       (filter === "all" || o.status === filter) &&
       `${o.reference} ${o.customerName} ${o.serviceTitle} ${o.userName || ""} ${Object.values(o.fields||{}).join(" ")}`
@@ -817,7 +873,7 @@ export default function AdminPanel({
         </thead>
         <tbody role="rowgroup">
           {shownOrders
-            .slice(0, tab === "overview" ? 6 : undefined)
+            .slice(0, tab === "overview" && !pendingView ? 6 : undefined)
             .map((order) => (
               <tr role="row" key={order.id} onClick={() => openOrder(order)}>
                 <td role="cell" data-label="Dossier">
@@ -846,6 +902,11 @@ export default function AdminPanel({
                 </td>
                 <td role="cell" data-label="Statut">
                   <Status status={order.status} />
+                  {pendingView && (
+                    <small className="admin-waiting-reason">
+                      Motif d’attente : {(order as Order & { waitingReason?: string }).waitingReason || orderWaitingReason({ status: order.status, billingMode: order.billingMode, lastNote: order.note })}
+                    </small>
+                  )}
                 </td>
                 <td role="cell" data-label="Action">
                   <button
@@ -863,9 +924,33 @@ export default function AdminPanel({
                 </td>
               </tr>
             ))}
+          {pendingView && shownPendingDrafts.map((draft) => (
+            <tr role="row" key={draft.id} className="admin-pending-draft">
+              <td role="cell" data-label="Dossier">
+                <strong>#{draft.number}</strong>
+                <span>{draft.serviceName} · {draft.replacesOrderId ? "correction non renvoyée" : "brouillon non envoyé"}</span>
+              </td>
+              <td role="cell" data-label="Client final">
+                {draft.customerName || "—"}
+                <small>{dateFR(draft.createdAt)}</small>
+              </td>
+              <td role="cell" data-label="Revendeur">
+                {draft.user?.firstName || users.find((u) => u.id === draft.userId)?.name || "Revendeur"}
+              </td>
+              <td role="cell" data-label="Montant" className="admin-money">—</td>
+              <td role="cell" data-label="Statut">
+                <span className="status">{draft.status === "SUBMITTING" ? "Envoi en cours" : "Brouillon"}</span>
+                <small className="admin-waiting-reason">Motif d’attente : {draft.waitingReason}</small>
+              </td>
+              <td role="cell" data-label="Action" />
+            </tr>
+          ))}
         </tbody>
       </table>
-      {!shownOrders.length && (
+      {pendingView && pendingError && (
+        <p className="admin-waiting-reason" role="status">Liste « En attente » partielle : {pendingError}</p>
+      )}
+      {!(pendingView ? pendingCount : shownOrders.length) && (
         <div className="admin-empty">
           <FolderOpen size={28} />
           <strong>Aucun dossier trouvé</strong>
@@ -961,7 +1046,9 @@ export default function AdminPanel({
               <p>
                 {tab === "overview"
                   ? "Gardez un œil sur les demandes de vos partenaires."
-                  : `${shownOrders.length} dossier${shownOrders.length > 1 ? "s" : ""} dans votre sélection`}
+                  : pendingView
+                    ? `${pendingCount} dossier${pendingCount > 1 ? "s" : ""} en attente dans votre sélection`
+                    : `${shownOrders.length} dossier${shownOrders.length > 1 ? "s" : ""} dans votre sélection`}
               </p>
             </div>
             {tab === "overview" ? (
@@ -993,6 +1080,7 @@ export default function AdminPanel({
               aria-label="Filtrer par statut"
             >
               <option value="all">Tous les statuts</option>
+              <option value={PENDING_FILTER}>En attente ({pendingTotal})</option>
               {Object.entries(statusLabels).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
