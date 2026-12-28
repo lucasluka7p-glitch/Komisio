@@ -40,7 +40,7 @@ export const GET = handle(async (request: Request, context: { params: Promise<{i
     const responseAvailable=actor.readOnly?!!order.documents.length:!!order.documents.length||order.status==='COMPLETED'||
       (!!provider?.lastSyncedAt&&order.status==='ACTION_REQUIRED'&&['FAILED','REFUSED','NEEDS_MANUAL','CANCELLED'].includes(provider.externalStatus||''));
     const {presidentSivSubmissions:_provider,supplierDispatches:_dispatches,...publicOrder}=order;
-    const customerErrorExplanation=actor.readOnly?null:await customerSiv24Explanation(order.id,'web',{deterministicOnly:true});
+    const customerErrorExplanation=actor.readOnly?null:await customerSiv24Explanation(order.id,'web',{deterministicOnly:true,orderStatus:order.status});
     progress={...publicOrder,transmitted,responseAvailable,...(customerErrorExplanation?{customerErrorExplanation}:{})};
   }
   return json({readOnly:actor.readOnly,draft:{id:draft.id,number:draft.number,serviceId:draft.serviceId,service:draft.service,version:draft.version,

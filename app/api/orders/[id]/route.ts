@@ -16,7 +16,7 @@ export const GET = handle(
       include: user.role==='ADMIN'?orderInclude:customerOrderInclude,
     });
     if (!order) throw new HttpError(404, "Dossier introuvable");
-    const customerErrorExplanation=await customerSiv24Explanation(order.id,'web',{deterministicOnly:true});
+    const customerErrorExplanation=await customerSiv24Explanation(order.id,'web',{deterministicOnly:true,orderStatus:order.status});
     return json({...order,quotesPaused:await directProcessingEnabled(),...(customerErrorExplanation?{customerErrorExplanation}:{})});
   },
 );

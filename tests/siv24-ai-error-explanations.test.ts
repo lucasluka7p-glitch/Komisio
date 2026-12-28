@@ -214,3 +214,105 @@ test('identifiant entreprise identique (SIRET→SIRET ou SIREN→SIREN) : toujou
   const otherSiret = extractSubmissionIdentity({ payload: company('12345678900013') });
   assert.equal(compareResubmissionIdentity(otherSiret, siret).identical, false);
 });
+
+import { attachDeterministicExplanations, customerSiv24Explanation, detectSupplementAfterRefusal, type ExplanationStore } from '../lib/server/siv24-error-context';
+
+const at = (minutes: number) => new Date(Date.UTC(2026, 11, 28, 10, minutes));
+const refusalNote = '❌ Accusé négatif\nMotif : Aucun dossier trouvé avec les critères transmis.';
+
+test('complément après refus : le complément crée un ACTION_REQUIRED plus récent, le refus reste la référence', () => {
+  const events = [
+    { status: 'PROCESSING', createdAt: at(0), note: 'Dossier déposé.' },
+    { status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote },
+    { status: 'ACTION_REQUIRED', createdAt: at(9), note: 'Une pièce complémentaire a été ajoutée.' },
+  ];
+  assert.equal(detectSupplementAfterRefusal(events), true);
+  const portal = [
+    { status: 'ACTION_REQUIRED', createdAt: at(9), note: 'Komisio a reçu une pièce complémentaire. Elle reste à vérifier par l’équipe.' },
+    { status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote },
+  ];
+  assert.equal(detectSupplementAfterRefusal(portal), true);
+});
+
+test('refus seul, ou complément antérieur à un nouveau refus : pas de complément après refus', () => {
+  assert.equal(detectSupplementAfterRefusal([{ status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote }]), false);
+  assert.equal(detectSupplementAfterRefusal([
+    { status: 'ACTION_REQUIRED', createdAt: at(2), note: 'Une pièce complémentaire a été ajoutée.' },
+    { status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote },
+  ]), false);
+  assert.equal(detectSupplementAfterRefusal([]), false);
+});
+
+function fakeStore(rows: Record<string, unknown>[], drafts: Record<string, unknown>[] = [], predecessors: Record<string, unknown>[] = []) {
+  const calls: string[] = [];
+  const store = {
+    order: {
+      findMany: async (args: unknown) => {
+        const where = (args as { where: { id: { in: string[] } } }).where;
+        if (rows.some(row => where.id.in.includes(row.id as string))) { calls.push('order.findMany:orders'); return rows.filter(row => where.id.in.includes(row.id as string)); }
+        calls.push('order.findMany:predecessors');
+        return predecessors.filter(row => where.id.in.includes(row.id as string));
+      },
+      findUnique: async (args: unknown) => { calls.push('order.findUnique'); const id = (args as { where: { id: string } }).where.id; return rows.find(row => row.id === id) ?? null; },
+    },
+    whatsAppDraft: { findMany: async () => { calls.push('whatsAppDraft.findMany'); return drafts; } },
+  } as unknown as ExplanationStore;
+  return { store, calls };
+}
+
+const submission = (externalStatus: string | null, externalError: string | null, status = 'SUBMITTED') => ({ status, externalStatus, externalError, error: null, submittedAt: at(1), responseCode: null });
+
+test('liste : dossiers terminés, annulés ou devis rejeté => 0 requête', async () => {
+  const { store, calls } = fakeStore([]);
+  const orders = [
+    { id: 'a', status: 'COMPLETED' },
+    { id: 'b', status: 'CANCELLED' },
+    { id: 'c', status: 'QUOTE_REJECTED' },
+    { id: 'd', status: 'AWAITING_PAYMENT' },
+  ];
+  const out = await attachDeterministicExplanations(orders, store);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(out, orders);
+});
+
+test('liste : plusieurs dossiers éligibles résolus par des requêtes groupées (nombre constant)', async () => {
+  const refused = (id: string, number: number) => ({ id, number, status: 'ACTION_REQUIRED', rootOrderId: null, presidentSivSubmissions: [submission('FAILED', "DOSSIER_INTROUVABLE : Aucun dossier n'a été trouvé pour les critères choisis.")], events: [{ status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote }] });
+  const rows = [refused('o1', 301), refused('o2', 302), refused('o3', 303), { id: 'o4', number: 304, status: 'PROCESSING', rootOrderId: null, presidentSivSubmissions: [submission('QUEUED', 'CT_DETECTE : Contrôle technique exigé par le SIV.')], events: [] }];
+  const drafts = [{ orderId: 'o3', number: 303, replacesOrderId: 'prev3', files: [] }];
+  const predecessors = [{ id: 'prev3', presidentSivSubmissions: [{ externalStatus: 'FAILED' }] }];
+  const { store, calls } = fakeStore(rows, drafts, predecessors);
+  const orders = [...rows.map(row => ({ id: row.id, status: row.status })), { id: 'done', status: 'COMPLETED' }];
+  const out = await attachDeterministicExplanations(orders, store) as { id: string; customerErrorExplanation?: { family: string; escalate: boolean; text: string } }[];
+  assert.ok(calls.length <= 3, calls.join(','));
+  assert.equal(calls.filter(call => call === 'whatsAppDraft.findMany').length, 1);
+  assert.equal(out.find(o => o.id === 'o1')?.customerErrorExplanation?.family, 'F2');
+  assert.equal(out.find(o => o.id === 'o4')?.customerErrorExplanation?.family, 'A1');
+  assert.equal(out.find(o => o.id === 'o3')?.customerErrorExplanation?.escalate, true);
+  assert.equal(out.find(o => o.id === 'done')?.customerErrorExplanation, undefined);
+
+  const many = Array.from({ length: 40 }, (_, i) => refused('m' + i, 400 + i));
+  const second = fakeStore(many);
+  await attachDeterministicExplanations(many.map(row => ({ id: row.id, status: row.status })), second.store);
+  assert.equal(second.calls.length, calls.length - 1);
+});
+
+test('liste : complément après refus chargé avec les événements => escalade', async () => {
+  const row = { id: 's1', number: 305, status: 'ACTION_REQUIRED', rootOrderId: null, presidentSivSubmissions: [submission('FAILED', "IDENTITE_TITULAIRE_INVALIDE : Aucun dossier n'a été trouvé pour les critères choisis")], events: [
+    { status: 'ACTION_REQUIRED', createdAt: at(5), note: refusalNote },
+    { status: 'ACTION_REQUIRED', createdAt: at(8), note: 'Une pièce complémentaire a été ajoutée.' },
+  ] };
+  const { store } = fakeStore([row]);
+  const out = await attachDeterministicExplanations([{ id: 's1', status: 'ACTION_REQUIRED' }], store) as { customerErrorExplanation?: { family: string; escalate: boolean; text: string } }[];
+  assert.equal(out[0].customerErrorExplanation?.family, 'F1');
+  assert.equal(out[0].customerErrorExplanation?.escalate, true);
+  assert.match(out[0].customerErrorExplanation!.text, /pièce complémentaire a déjà été ajoutée/);
+});
+
+test('dossier unique : statut non éligible => aucune requête supplémentaire', async () => {
+  const { store, calls } = fakeStore([]);
+  assert.equal(await customerSiv24Explanation('x', 'web', { orderStatus: 'COMPLETED', store, deterministicOnly: true }), null);
+  assert.equal(calls.length, 0);
+  const done = fakeStore([{ id: 'y', number: 306, status: 'CANCELLED', rootOrderId: null, presidentSivSubmissions: [submission('FAILED', 'DOSSIER_INTROUVABLE')], events: [] }]);
+  assert.equal(await customerSiv24Explanation('y', 'web', { store: done.store, deterministicOnly: true }), null);
+  assert.deepEqual(done.calls, ['order.findUnique']);
+});
