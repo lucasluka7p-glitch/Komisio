@@ -33,3 +33,9 @@ test('la correction web choisit une liaison libre et ne change pas la règle Wha
   assert.doesNotMatch(correction, /status:'CANCELLED',version:\{increment:1\}/);
   assert.match(correction, /Le brouillon #\$\{other\.number\} est déjà ouvert/);
 });
+
+test('une correction du même dossier créée concurremment passe par la reprise et le transfert de liaison', () => {
+  const correction = readFileSync(new URL('../lib/server/whatsapp-correction.ts', import.meta.url), 'utf8');
+  assert.equal((correction.match(/return reuseCorrection\(/g) || []).length, 3);
+  assert.doesNotMatch(correction, /return same;|return already;/);
+});

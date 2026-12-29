@@ -54,6 +54,21 @@ async function conflictMessage(bindingId:string,orderId:string){
  return 'Cette correction n’a pas pu être ouverte. Actualisez le dossier puis réessayez.';
 }
 
+/** Reprend une correction déjà ouverte ; depuis WhatsApp, la rapatrie depuis une liaison web si besoin. */
+async function reuseCorrection(existing:{id:string;bindingId:string},binding:{id?:string;userId:string},orderId:string){
+ if(binding.id&&existing.bindingId!==binding.id){
+  const prior=await db.whatsAppBinding.findUniqueOrThrow({where:{id:existing.bindingId}});
+  if(!isWebCorrectionBinding(prior,binding.userId))throw new HttpError(403,'Reprenez la correction dans la conversation d’origine.');
+  try{
+   return await db.whatsAppDraft.update({where:{id:existing.id,status:'OPEN',bindingId:prior.id},data:{bindingId:binding.id,version:{increment:1},reviewedVersion:null}});
+  }catch(error){
+   if(!isUniqueConflict(error))throw error;
+   throw new HttpError(409,await conflictMessage(binding.id,orderId));
+  }
+ }
+ return db.whatsAppDraft.findUniqueOrThrow({where:{id:existing.id}});
+}
+
 /** A correction keeps the original evidence private, with independent immutable file objects. */
 export async function prepareWhatsAppCorrection(binding:{id?:string;userId:string},number:number,actorId=binding.userId){
  const order=await db.order.findFirst({where:{number,userId:binding.userId},include:{presidentSivSubmissions:{orderBy:{createdAt:'desc'},take:1},documents:{where:{kind:'ATTACHMENT'}}}});
@@ -70,17 +85,7 @@ export async function prepareWhatsAppCorrection(binding:{id?:string;userId:strin
  const existing=await db.whatsAppDraft.findUnique({where:{replacesOrderId:order.id}});
  if(existing&&existing.status!=='CANCELLED'){
    if(existing.status!=='OPEN')throw new HttpError(409,'Ce dossier a déjà été repris. Utilisez modifier #'+existing.number+' pour corriger la nouvelle version.');
-   if(binding.id&&existing.bindingId!==binding.id){
-     const prior=await db.whatsAppBinding.findUniqueOrThrow({where:{id:existing.bindingId}});
-     if(!isWebCorrectionBinding(prior,binding.userId))throw new HttpError(403,'Reprenez la correction dans la conversation d’origine.');
-     try{
-      return await db.whatsAppDraft.update({where:{id:existing.id,status:'OPEN',bindingId:prior.id},data:{bindingId:binding.id,version:{increment:1},reviewedVersion:null}});
-     }catch(error){
-      if(!isUniqueConflict(error))throw error;
-      throw new HttpError(409,await conflictMessage(binding.id,order.id));
-     }
-   }
-   return existing;
+   return reuseCorrection(existing,binding,order.id);
  }
  if(source.state==='withdrawn'&&!existing)throw new HttpError(409,'Ce dossier est déjà annulé.');
  let bindingId=binding.id||(await freeWebBindingId(binding.userId,order.id));
@@ -97,7 +102,7 @@ export async function prepareWhatsAppCorrection(binding:{id?:string;userId:strin
    if(existing)await tx.whatsAppDraft.update({where:{id:existing.id,status:'CANCELLED'},data:{replacesOrderId:null}});
    const already=await tx.whatsAppDraft.findUnique({where:{replacesOrderId:order.id}});
    if(already){
-    if(already.status==='OPEN')return already;
+    if(already.status==='OPEN')return reuseCorrection(already,binding,order.id);
     throw new HttpError(409,'Correction déjà ouverte. Actualisez le dossier.');
    }
    await correctionSource(tx,order.id,binding.userId);
@@ -122,7 +127,7 @@ export async function prepareWhatsAppCorrection(binding:{id?:string;userId:strin
     const same=await db.whatsAppDraft.findUnique({where:{replacesOrderId:order.id}});
     if(same&&same.status!=='CANCELLED'){
      if(same.status!=='OPEN')throw new HttpError(409,'Ce dossier a déjà été repris. Utilisez modifier #'+same.number+' pour corriger la nouvelle version.');
-     return same;
+     return reuseCorrection(same,binding,order.id);
     }
     // Correction web : la liaison choisie a été prise entre-temps par un autre dossier, basculer sur la liaison dédiée.
     if(!binding.id&&attempt===0){
