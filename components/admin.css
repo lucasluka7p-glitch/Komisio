@@ -1305,3 +1305,14 @@
     animation: none !important;
   }
 }
+
+.admin-waiting-reason {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  opacity: 0.8;
+}
+.admin-pending-draft td strong {
+  display: block;
+}

@@ -766,7 +766,7 @@ async function handleWhatsAppJob(binding: WhatsAppBinding, job: WhatsAppInbound)
 ${message}
 Tapez modifier pour choisir un champ ou envoyez les corrections avec leurs libellés.
 Exemple : Prénoms : Alice Marie
-Tapez voir puis valider pour remplacer le dossier après refus ou retrait confirmé.`+depositLink(replacement));return;
+Tapez voir puis valider pour annuler l’ancien dossier (s’il est encore en file chez SIV24) et renvoyer automatiquement la version corrigée.`+depositLink(replacement));return;
   }
   if(command&&!media&&await handleWhatsAppOrderCommand(binding,job,command,reply))return;
   if (!command || ['confirmer', 'champ', 'nom', 'voir', 'reprendre', 'details', 'pieces', 'modifier', 'valider', 'annuler','confirm_roles'].includes(command.command)) {
