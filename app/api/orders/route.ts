@@ -5,6 +5,7 @@ import { createOrder, orderInclude, customerOrderInclude, orderInput,orderBaseIn
 import {z} from 'zod';
 import { directProcessingEnabled } from '@/lib/server/workflow';
 import { attachDeterministicExplanations } from '@/lib/server/siv24-error-context';
+import { enforceWebPlateVinConfirmation } from '@/lib/server/web-plate-lookup';
 export const GET = handle(async (request: Request) => {
   const user = await requireUser(request);
   const quotesPaused=await directProcessingEnabled();
@@ -19,7 +20,7 @@ export const GET = handle(async (request: Request) => {
 });
 export const POST = handle(async (request: Request) => {
   const user = await requireUser(request);
-  const raw=await body(request);
+  const raw=await enforceWebPlateVinConfirmation(user.id,await body(request));
   if(raw&&typeof raw==='object'&&'siteAnswers' in raw){
     const {siteAnswers,...data}=orderBaseInput.extend({
       siteAnswers:z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/),z.string().max(5000)).refine(v=>Object.keys(v).length<=150)

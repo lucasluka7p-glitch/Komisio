@@ -16,6 +16,7 @@ import {clearBuyerFields,clearBuyerAnswers,differentBuyer,buyerKeys,matchesSaleB
 import {normalizePacketAddress} from './packet-address';
 import {resolveStrictSiretFields,sirenResolutionMessage,STRICT_SIRET_KEYS,normalizeCompanyIdentifier} from './siren-resolution';
 import {enrichWhatsAppVehicle} from './provider-lookup';
+import {enrichDraftFromPlate} from './plate-enrichment';
 import { Prisma, type WhatsAppBinding, type WhatsAppInbound } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { primaryWhatsAppBot, whatsappBotIdPattern } from './whatsapp-bots';
@@ -168,6 +169,7 @@ function draftEditableFields(view: Awaited<ReturnType<typeof getWhatsAppDraft>>)
 }
 async function nextPrompt(id: string, userId: string) {
   await enrichWhatsAppVehicle(id);
+  await enrichDraftFromPlate(id);
   await enrichWhatsAppGeography(id);
   const view = await getWhatsAppDraft(id, userId);
   const definitions = z.array(fieldDefinition).parse(view.draft.service.fields);
@@ -791,7 +793,7 @@ Tapez voir puis valider pour annuler l’ancien dossier (s’il est encore en fi
       const repair=repairCompositeMessageFields(draft.fields as Record<string,string>,z.array(fieldDefinition).parse(service.fields));
       if(Object.keys(repair).length){await editWhatsAppDraft(draft.id,binding.userId,false,{action:'update',expectedVersion:draft.version,fields:repair,...(repair.holderIdentity===''&&['carte-grise','carte-grise-sans-ct'].includes(draft.serviceId)?{providerValues:{ancienNom:'',civilite:/^madame/i.test((draft.fields as Record<string,string>).holderIdentity||'')?'MME':'M',nouveauType:'PHYSIQUE'}}:{})});draft=await db.whatsAppDraft.findUniqueOrThrow({where:{id:draft.id}});}
     }
-    if(command&&['voir','reprendre','details','valider','confirmer','confirm_roles'].includes(command.command)){await enrichWhatsAppVehicle(draft.id);await enrichWhatsAppGeography(draft.id);draft=await db.whatsAppDraft.findUniqueOrThrow({where:{id:draft.id}});}
+    if(command&&['voir','reprendre','details','valider','confirmer','confirm_roles'].includes(command.command)){await enrichWhatsAppVehicle(draft.id);await enrichDraftFromPlate(draft.id);await enrichWhatsAppGeography(draft.id);draft=await db.whatsAppDraft.findUniqueOrThrow({where:{id:draft.id}});}
     let intakeCount=0,intakeAmbiguous=false;
 
     if(command?.command==='pieces'){

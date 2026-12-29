@@ -6,6 +6,7 @@ import {withPendingAutoResubmit,withoutPendingAutoResubmit} from '../correction-
 import {ownershipPrompt,sameHolder} from '../ownership-review';
 import {recordSignal} from './operations-signals';
 import {enrichWhatsAppVehicle} from './provider-lookup';
+import {draftPlateVinNotice,enrichDraftFromPlate} from './plate-enrichment';
 import {prepareWhatsAppProvider,providerAnswers,providerCustomerName} from './whatsapp-provider';
 import {clearBuyerFields,clearBuyerAnswers} from '../buyer-evidence';
 import {compactProviderReview} from '../whatsapp-review';
@@ -73,7 +74,12 @@ export async function getWhatsAppDraft(id: string, userId?: string) {
   if(await automaticWhatsAppEnabled()&&(draft.ocrState as {userEditing?:boolean}).userEditing)missing.push('Correction en cours : envoyez la valeur à remplacer.');
   if(await automaticWhatsAppEnabled()&&(draft.ocrState as {conflicts?:string[]}).conflicts?.length)missing.push('Des informations contradictoires restent à préciser.');
   if(provider){for(const key of provider.missing)missing.push(provider.fields.find(f=>f.key===key)?.label||key);missing.push(...provider.issues);}
-  return { provider,ownership,draft: { ...draft, files: draft.files.map(({ storageKey: _storage, sha256: _fingerprint, extraction: _extraction, ...file }) => file) }, pricing, missing, processing };
+  const plateVinNotice=await draftPlateVinNotice(draft);
+  if(plateVinNotice&&provider){
+    provider.manualReview=provider.manualReview?provider.manualReview+'\n'+plateVinNotice.message:plateVinNotice.message;
+    (provider as {criticalReadingConfirmationRequired?:boolean}).criticalReadingConfirmationRequired=true;
+  }
+  return { plateVinNotice,provider,ownership,draft: { ...draft, files: draft.files.map(({ storageKey: _storage, sha256: _fingerprint, extraction: _extraction, ...file }) => file) }, pricing, missing, processing };
 }
 function assertEditable(draft: WhatsAppDraft, expectedVersion: number) {
   if (draft.status !== 'OPEN') throw new HttpError(409, 'Ce brouillon ne peut plus être modifié.');
@@ -82,7 +88,7 @@ function assertEditable(draft: WhatsAppDraft, expectedVersion: number) {
 export async function editWhatsAppDraft(id: string, actorId: string, admin: boolean, action: z.infer<typeof draftAction>, viaDossierLink = false) {
   const view = await getWhatsAppDraft(id, admin ? undefined : actorId);
   if (action.action === 'submit') return submitWhatsAppDraft(view.draft.id, action.expectedVersion, actorId, admin, false, viaDossierLink);
-  if(action.action==='geography'){assertEditable(view.draft,action.expectedVersion);await enrichWhatsAppVehicle(id);await enrichWhatsAppGeography(id,actorId);return getWhatsAppDraft(id,admin?undefined:actorId);}
+  if(action.action==='geography'){assertEditable(view.draft,action.expectedVersion);await enrichWhatsAppVehicle(id);await enrichDraftFromPlate(id);await enrichWhatsAppGeography(id,actorId);return getWhatsAppDraft(id,admin?undefined:actorId);}
   const previousAnswers=providerAnswers(view.draft.ocrState);
   const oldFields=view.draft.fields as Record<string,string>;
   const changed=(old:Record<string,string>,now:Record<string,string>)=>Object.entries(now).some(([k,v])=>!!old[k]&&old[k].trim().toLowerCase()!==v.trim().toLowerCase());
@@ -158,6 +164,8 @@ export async function editWhatsAppDraft(id: string, actorId: string, admin: bool
     await tx.auditLog.create({ data: { actorId, action: `WHATSAPP_DRAFT_${action.action.toUpperCase()}`, targetId: id, details: { version: draft.version, ...(viaDossierLink?{access:"DOSSIER_LINK"}:{}) } } });
   });
   if(corrected)await recordSignal({kind:'draft_corrected',ref:'draft:'+id});
+  // Recherche plaque : seulement pour une modification du dossier (jamais pour une simple consultation de liste).
+  if(action.action==='update'||action.action==='provider')await enrichDraftFromPlate(id);
   return getWhatsAppDraft(id, admin ? undefined : actorId);
 }
 export async function submitWhatsAppDraft(id: string, version: number, actorId: string, admin = false, automatic = false, viaDossierLink = false) {
@@ -171,6 +179,7 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
   assertEditable(current, version);
   if(view.provider?.ocrManualConfirmationRequired)throw new HttpError(409,view.provider.manualReview||MANUAL_OCR_REGISTRATION_MESSAGE);
   if(automatic&&view.provider?.manualReview)throw new HttpError(409,view.provider.manualReview);
+  if(automatic&&view.plateVinNotice&&!view.plateVinNotice.confirmed)throw new HttpError(409,view.plateVinNotice.message);
   if (view.draft.reviewedVersion !== version || !view.draft.reviewSnapshot) throw new HttpError(409, 'Consultez /voir puis confirmez /valider après avoir vérifié chaque donnée.');
   if(view.ownership.required&&!view.ownership.confirmed)throw new HttpError(409,'Confirmez l’ordre des titulaires avant l’envoi.');
   if (view.missing.length) throw new HttpError(400, `À compléter : ${view.missing.join(' ; ')}`);
@@ -243,7 +252,7 @@ export async function submitWhatsAppDraft(id: string, version: number, actorId: 
     }
   }
   // P1 : « valider » après affichage du récapitulatif vaut confirmation explicite des lectures VIN / C.1 signalées.
-  if(!automatic&&(view.provider as {criticalReadingConfirmationRequired?:boolean}|null)?.criticalReadingConfirmationRequired){
+  if(!automatic&&((view.provider as {criticalReadingConfirmationRequired?:boolean}|null)?.criticalReadingConfirmationRequired||(view.plateVinNotice&&!view.plateVinNotice.confirmed))){
     nextOcrState={...nextOcrState,criticalConflictsConfirmedVersion:version};
     await db.whatsAppDraft.updateMany({where:{id,status:'OPEN',version},data:{ocrState:nextOcrState}});
   }
@@ -288,6 +297,7 @@ export async function whatsappDraftSummary(id: string, userId: string, details =
   const lines = [`📋 *Dossier #${draft.number} · ${whatsappServiceName(draft.serviceId,draft.service.name)}*`,`${count} document${count===1?'':'s'} · ${view.pricing.fundedOrderNumber?'Règlement conservé':view.pricing.directProcessing?'Traitement direct':view.pricing.requiresQuote?'Sur devis':euro(view.pricing.priceCents)}`,''];
   if(view.processing)return lines.concat('⏳ Lecture en cours. Le récapitulatif arrive dès la fin.').join('\n');
   if(view.provider?.manualReview)lines.push(view.provider.manualReview);
+  if(view.plateVinNotice&&!view.provider)lines.push(view.plateVinNotice.message);
   if(view.ownership.required&&!view.ownership.confirmed)
     lines.push(ownershipPrompt(view.ownership,draft.number,draft.version),'');
   if((draft.ocrState as {vehicleMismatch?:boolean}).vehicleMismatch)lines.push('⚠️ Pièce d’un autre véhicule refusée. Vérifiez la plaque. /reprendre pour continuer ce dossier.');

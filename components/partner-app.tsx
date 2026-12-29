@@ -1760,6 +1760,45 @@ function OrderWizard({
   const supplierFields=provider?Array.from(new Map(provider.fields.map(f=>[f.key,f])).values()):[];
   const confirmedValues=Object.fromEntries(supplierFields.map(f=>[f.key,f.value]));
   const vehicleIssues=providerVehicleIssues(evidence,confirmedValues.immatriculation||fields.registration);
+  // Recherche plaque (RapidAPI) : une fois par plaque et par formulaire, côté serveur ; suggestions seulement pour les champs vides.
+  const plateLookupPlate=(confirmedValues.immatriculation||fields.registration||'').trim();
+  const plateLookupVin=(provider?(confirmedValues.vin||confirmedValues.numeroSerie):fields.vin)||'';
+  const [plateLookup,setPlateLookup]=useState<{plate:string;apiVin:string|null;suggestions:Record<string,string>}|null>(null);
+  const [plateVinChoice,setPlateVinChoice]=useState<''|'keep'|'api'>('');
+  const plateVinMismatch=(()=>{const apiVin=plateLookup?.apiVin;const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');const current=plateLookupVin.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');return apiVin&&plateLookup?.plate===compact&&current&&current!==apiVin?{existing:plateLookupVin.trim().toUpperCase(),api:apiVin}:null;})();
+  const plateLookupDone=useRef<Set<string>>(new Set());
+  useEffect(()=>{
+    if(!live||service.category!=='automobile')return;
+    const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');
+    if(!/^[A-HJ-NP-TV-Z]{2}\d{3}[A-HJ-NP-TV-Z]{2}$/.test(compact)||plateLookupDone.current.has(compact))return;
+    plateLookupDone.current.add(compact);
+    let active=true;
+    api('/api/orders/plate-lookup',{method:'POST',body:JSON.stringify({formKey:key.current,plate:plateLookupPlate,vin:plateLookupVin,values:provider?confirmedValues:fields})})
+      .then((result:{enabled:boolean;suggestions?:Record<string,string>;vinMismatch?:{api:string}|null})=>{
+        if(!active||!result?.enabled)return;
+        const suggestions=result.suggestions||{};
+        setPlateLookup({plate:compact,apiVin:result.vinMismatch?.api||suggestions.vin||null,suggestions});
+        setPlateVinChoice('');
+      }).catch(()=>{/* Repli transparent : le dossier continue sans la recherche plaque. */});
+    return ()=>{active=false;};
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[live,plateLookupPlate,service.category]);
+  useEffect(()=>{
+    if(!plateLookup)return;
+    const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');
+    if(compact!==plateLookup.plate)return;
+    const map:Record<string,string>=provider
+      ?{vin:supplierFields.some(f=>f.key==='numeroSerie')&&!supplierFields.some(f=>f.key==='vin')?'numeroSerie':'vin',marque:'marque',nomCommercial:'nomCommercial',firstRegistration:'datePremiereImmatriculation',fiscalPower:'puissanceFiscale',energie:'energie',genreNational:'genreNational'}
+      :{vin:'vin',marque:'marque',firstRegistration:'firstRegistration',fiscalPower:'fiscalPower'};
+    const allowed=new Set((provider?supplierFields.map(f=>f.key):service.fields.map(f=>f.key)));
+    const current:Record<string,string>=provider?confirmedValues:fields;
+    const next:Record<string,string>={};
+    for(const [from,to] of Object.entries(map)){const value=plateLookup.suggestions[from];if(value&&allowed.has(to)&&!current[to]?.trim())next[to]=value;}
+    if(!Object.keys(next).length)return;
+    if(provider)setAnswers(prev=>({...prev,...Object.fromEntries(Object.entries(next).filter(([k])=>!(prev[k]||'').trim()))}));
+    else setManual(prev=>({...prev,...Object.fromEntries(Object.entries(next).filter(([k])=>!(prev[k]||'').trim()&&!fields[k]?.trim()))}));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[plateLookup,plateLookupVin]);
   const problems=[...vehicleIssues,...(provider?.issues||[])];
   async function assist(){
     if(busy)return;
@@ -1853,6 +1892,7 @@ function OrderWizard({
       return;
     }
     if (!consent || (live&&(routes===null||routeError||(!route&&routes.length>0)))) return;
+    if (plateVinMismatch && !plateVinChoice) { notify('Confirmez le VIN au récapitulatif : le VIN saisi diffère de celui associé à la plaque.', true); return; }
     setBusy(true);
     try {
       if (live) {
@@ -1864,6 +1904,7 @@ function OrderWizard({
             ...(structuredCustomer ? {} : { customerName: name, customerEmail: email || undefined }),
             fields:provider?{}:fields,
             ...(provider?{siteAnswers:confirmedValues}:{}),
+            ...(plateVinMismatch&&plateVinChoice?{plateVinConfirmation:plateVinChoice}:{}),
             resultBindingId:route==='site'?null:route||undefined,
             documentIds: docs.map((d) => d.id),
             expectedPriceCents: service.price,
@@ -2164,6 +2205,11 @@ function OrderWizard({
                 </label>:<p>{routeError?'Impossible de vérifier le groupe WhatsApp. Actualisez la page avant de déposer.':'Aucune conversation WhatsApp associée. Le résultat restera disponible sur le site.'}</p>}
               </div>}
             </div>
+            {plateVinMismatch&&<div className="notice" role="alert">
+              <p>⚠️ Le VIN saisi ou lu ({plateVinMismatch.existing}) diffère du VIN associé à la plaque par la recherche d’immatriculation ({plateVinMismatch.api}). Vérifiez le VIN sur la carte grise puis confirmez :</p>
+              <label className="consent"><input type="radio" name="plate-vin-choice" checked={plateVinChoice==='keep'} onChange={()=>setPlateVinChoice('keep')}/><span>Conserver le VIN {plateVinMismatch.existing}</span></label>
+              <label className="consent"><input type="radio" name="plate-vin-choice" checked={plateVinChoice==='api'} onChange={()=>setPlateVinChoice('api')}/><span>Utiliser le VIN {plateVinMismatch.api}</span></label>
+            </div>}
             <label className="consent">
               <input
                 type="checkbox"
@@ -2205,7 +2251,7 @@ function OrderWizard({
           <button
             type="submit"
             className="button button-primary"
-            disabled={busy || (step === 2 && (!consent || (live&&(routes===null||routeError||(!route&&routes.length>0)))))}
+            disabled={busy || (step === 2 && (!consent || (!!plateVinMismatch && !plateVinChoice) || (live&&(routes===null||routeError||(!route&&routes.length>0)))))}
           >
             {busy ? <LoaderCircle size={16} className="spin" /> : null}
             {step < 2
