@@ -1,3 +1,4 @@
+import { customerSiv24Explanation } from '@/lib/server/siv24-error-context';
 import { dossierActor } from '@/lib/server/dossier-access';
 import { DEPOSIT_VALID_MS } from '@/lib/server/whatsapp-deposit-token';
 import { db } from '@/lib/server/db';
@@ -15,7 +16,7 @@ export const GET = handle(async (request: Request, context: { params: Promise<{i
   if (!draft) throw new HttpError(404,'Dossier introuvable pour ce compte.');
   const order = await db.order.findFirst({
     where:{userId:draft.userId,idempotencyKey:draft.submitKey,...(draft.orderId?{id:draft.orderId}:{})},
-    select:{number:true,status:true,updatedAt:true,
+    select:{id:true,number:true,status:true,updatedAt:true,
       presidentSivSubmissions:{where:{externalReference:{not:null},submittedAt:{not:null}},orderBy:{submittedAt:'desc'},take:1,
         select:{submittedAt:true,externalStatus:true,lastSyncedAt:true}},
       supplierDispatches:{where:{kind:'INITIAL',messages:{some:{},every:{status:'SENT'}}},take:1,select:{id:true}},
@@ -39,7 +40,8 @@ export const GET = handle(async (request: Request, context: { params: Promise<{i
     const responseAvailable=actor.readOnly?!!order.documents.length:!!order.documents.length||order.status==='COMPLETED'||
       (!!provider?.lastSyncedAt&&order.status==='ACTION_REQUIRED'&&['FAILED','REFUSED','NEEDS_MANUAL','CANCELLED'].includes(provider.externalStatus||''));
     const {presidentSivSubmissions:_provider,supplierDispatches:_dispatches,...publicOrder}=order;
-    progress={...publicOrder,transmitted,responseAvailable};
+    const customerErrorExplanation=actor.readOnly?null:await customerSiv24Explanation(order.id,'web',{deterministicOnly:true,orderStatus:order.status});
+    progress={...publicOrder,transmitted,responseAvailable,...(customerErrorExplanation?{customerErrorExplanation}:{})};
   }
   return json({readOnly:actor.readOnly,draft:{id:draft.id,number:draft.number,serviceId:draft.serviceId,service:draft.service,version:draft.version,
     status:order?'SUBMITTED':draft.status}, files:actor.readOnly?0:draft._count.files, queued,

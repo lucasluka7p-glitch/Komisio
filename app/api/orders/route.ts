@@ -4,16 +4,17 @@ import { body, handle, json } from "@/lib/server/http";
 import { createOrder, orderInclude, customerOrderInclude, orderInput,orderBaseInput } from "@/lib/server/orders";
 import {z} from 'zod';
 import { directProcessingEnabled } from '@/lib/server/workflow';
+import { attachDeterministicExplanations } from '@/lib/server/siv24-error-context';
 export const GET = handle(async (request: Request) => {
   const user = await requireUser(request);
   const quotesPaused=await directProcessingEnabled();
   return json(
-    (await db.order.findMany({
+    (await attachDeterministicExplanations(await db.order.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: "desc" },
       take: 200,
       include: user.role==='ADMIN'?orderInclude:customerOrderInclude,
-    })).map(order=>({...order,quotesPaused})),
+    }))).map(order=>({...order,quotesPaused})),
   );
 });
 export const POST = handle(async (request: Request) => {
