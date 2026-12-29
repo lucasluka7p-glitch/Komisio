@@ -57,16 +57,14 @@ export async function draftVehicleContext(draft: DraftLike, tx: Prisma.Transacti
   return { plates, plate: plates.size === 1 ? [...plates][0] : null, vin, fields, merged, answers };
 }
 
-/** Écart de VIN non résolu pour la plaque actuelle (null si aucun ou déjà résolu par une modification). */
+/** Écart de VIN pour la plaque actuelle : le VIN courant diffère du VIN renvoyé par la recherche (null sinon). */
 export function plateVinMismatch(draft: { ocrState: unknown; fields: unknown }, context: { plate: string | null; vin: string }) {
   if (!context.plate) return null;
   const stored = storedPlateLookups(draft.ocrState)[plateHash(context.plate)];
-  const mismatch = stored?.vinMismatch;
-  if (!mismatch) return null;
+  const api = stored?.facts?.vin || stored?.vinMismatch?.api;
   const current = vinKey(context.vin);
-  // Résolu si le client a retenu le VIN de la recherche ou si le VIN actuel n'est plus celui qui divergeait.
-  if (!current || current === vinKey(mismatch.api) || current !== vinKey(mismatch.existing)) return null;
-  return mismatch;
+  if (!api || !current || current === vinKey(api)) return null;
+  return { existing: context.vin.trim().toUpperCase(), api };
 }
 export function plateVinMismatchConfirmed(draft: { ocrState: unknown; version: number }) {
   return (draft.ocrState as { criticalConflictsConfirmedVersion?: number } | null)?.criticalConflictsConfirmedVersion === draft.version;

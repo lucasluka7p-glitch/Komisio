@@ -19,6 +19,8 @@ export type WebPlateLookupResponse = {
   status: PlateLookupStatus | 'pending' | 'disabled' | 'ignored';
   suggestions: PlateFacts;
   vinMismatch: { existing: string; api: string } | null;
+  /** VIN renvoyé par la recherche, même s'il correspond au VIN actuel (contrôle des modifications ultérieures). */
+  apiVin: string | null;
 };
 const target = (userId: string, formKey: string) => `rapidapi-plate:${userId}:${formKey}`;
 const inflight = new Map<string, Promise<void>>();
@@ -32,9 +34,9 @@ async function readStored(store: PlateDb, userId: string, formKey: string, hash?
 export async function lookupPlateForWebForm(userId: string, input: { formKey: string; plate: string; vin?: string; values?: Record<string, string> }, options: { fetchImpl?: FetchLike; timeoutMs?: number; key?: string | null; store?: PlateDb } = {}): Promise<WebPlateLookupResponse> {
   const enabled = options.key === undefined ? rapidApiPlateEnabled() : !!options.key;
   const store = options.store ?? defaultPlateDb;
-  if (!enabled) return { enabled: false, status: 'disabled', suggestions: {}, vinMismatch: null };
+  if (!enabled) return { enabled: false, status: 'disabled', suggestions: {}, vinMismatch: null, apiVin: null };
   const plate = normalizeSivPlate(input.plate);
-  if (!plate) return { enabled: true, status: 'ignored', suggestions: {}, vinMismatch: null };
+  if (!plate) return { enabled: true, status: 'ignored', suggestions: {}, vinMismatch: null, apiVin: null };
   const hash = plateHash(plate);
   const lockKey = target(userId, input.formKey);
   // Verrou en mémoire posé avant tout await : deux requêtes simultanées du même formulaire sont sérialisées.
@@ -64,7 +66,7 @@ export async function lookupPlateForWebForm(userId: string, input: { formKey: st
     stored = await readStored(store, userId, input.formKey, hash);
   }
   } finally { release(); if (inflight.get(lockKey) === chained) inflight.delete(lockKey); }
-  if (!stored) return { enabled: true, status: 'error', suggestions: {}, vinMismatch: null };
+  if (!stored) return { enabled: true, status: 'error', suggestions: {}, vinMismatch: null, apiVin: null };
   const facts = stored.facts || {};
   const currentVin = (input.vin || '').trim();
   const vinMismatch = facts.vin && currentVin && vinKey(currentVin) !== facts.vin ? { existing: currentVin.toUpperCase(), api: facts.vin } : null;
@@ -72,7 +74,7 @@ export async function lookupPlateForWebForm(userId: string, input: { formKey: st
   if (currentVin) delete suggestions.vin;
   const values = input.values || {};
   for (const key of Object.keys(suggestions) as (keyof PlateFacts)[]) if (key !== 'vin' && typeof values[key] === 'string' && values[key].trim()) delete suggestions[key];
-  return { enabled: true, status: stored.status, suggestions, vinMismatch };
+  return { enabled: true, status: stored.status, suggestions, vinMismatch, apiVin: facts.vin ?? null };
 }
 
 /** Contrôle serveur à la création d'un dossier web : un écart de VIN doit avoir été confirmé au récapitulatif. */

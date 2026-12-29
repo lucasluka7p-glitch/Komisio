@@ -1763,30 +1763,29 @@ function OrderWizard({
   // Recherche plaque (RapidAPI) : une fois par plaque et par formulaire, côté serveur ; suggestions seulement pour les champs vides.
   const plateLookupPlate=(confirmedValues.immatriculation||fields.registration||'').trim();
   const plateLookupVin=(provider?(confirmedValues.vin||confirmedValues.numeroSerie):fields.vin)||'';
-  const [plateLookup,setPlateLookup]=useState<{plate:string;apiVin:string|null;suggestions:Record<string,string>}|null>(null);
+  const [plateLookups,setPlateLookups]=useState<Record<string,{apiVin:string|null;suggestions:Record<string,string>}>>({});
   const [plateVinChoice,setPlateVinChoice]=useState<''|'keep'|'api'>('');
-  const plateVinMismatch=(()=>{const apiVin=plateLookup?.apiVin;const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');const current=plateLookupVin.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');return apiVin&&plateLookup?.plate===compact&&current&&current!==apiVin?{existing:plateLookupVin.trim().toUpperCase(),api:apiVin}:null;})();
+  const plateLookup=plateLookups[plateLookupPlate.toUpperCase().replace(/[\s-]/g,'')]??null;
+  const plateVinMismatch=(()=>{const apiVin=plateLookup?.apiVin;const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');const current=plateLookupVin.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');return apiVin&&current&&current!==apiVin?{existing:plateLookupVin.trim().toUpperCase(),api:apiVin}:null;})();
   const plateLookupDone=useRef<Set<string>>(new Set());
   useEffect(()=>{
     if(!live||service.category!=='automobile')return;
     const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');
     if(!/^[A-HJ-NP-TV-Z]{2}\d{3}[A-HJ-NP-TV-Z]{2}$/.test(compact)||plateLookupDone.current.has(compact))return;
     plateLookupDone.current.add(compact);
-    let active=true;
+    // La réponse est conservée par plaque, même si la plaque a changé entre-temps (retour à une plaque précédente).
     api('/api/orders/plate-lookup',{method:'POST',body:JSON.stringify({formKey:key.current,plate:plateLookupPlate,vin:plateLookupVin,values:provider?confirmedValues:fields})})
-      .then((result:{enabled:boolean;suggestions?:Record<string,string>;vinMismatch?:{api:string}|null})=>{
-        if(!active||!result?.enabled)return;
+      .then((result:{enabled:boolean;suggestions?:Record<string,string>;apiVin?:string|null;vinMismatch?:{api:string}|null})=>{
+        if(!result?.enabled)return;
         const suggestions=result.suggestions||{};
-        setPlateLookup({plate:compact,apiVin:result.vinMismatch?.api||suggestions.vin||null,suggestions});
+        setPlateLookups(prev=>({...prev,[compact]:{apiVin:result.apiVin||result.vinMismatch?.api||suggestions.vin||null,suggestions}}));
         setPlateVinChoice('');
       }).catch(()=>{/* Repli transparent : le dossier continue sans la recherche plaque. */});
-    return ()=>{active=false;};
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[live,plateLookupPlate,service.category]);
   useEffect(()=>{
     if(!plateLookup)return;
     const compact=plateLookupPlate.toUpperCase().replace(/[\s-]/g,'');
-    if(compact!==plateLookup.plate)return;
     const map:Record<string,string>=provider
       ?{vin:supplierFields.some(f=>f.key==='numeroSerie')&&!supplierFields.some(f=>f.key==='vin')?'numeroSerie':'vin',marque:'marque',nomCommercial:'nomCommercial',firstRegistration:'datePremiereImmatriculation',fiscalPower:'puissanceFiscale',energie:'energie',genreNational:'genreNational'}
       :{vin:'vin',marque:'marque',firstRegistration:'firstRegistration',fiscalPower:'fiscalPower'};
@@ -1798,7 +1797,7 @@ function OrderWizard({
     if(provider)setAnswers(prev=>({...prev,...Object.fromEntries(Object.entries(next).filter(([k])=>!(prev[k]||'').trim()))}));
     else setManual(prev=>({...prev,...Object.fromEntries(Object.entries(next).filter(([k])=>!(prev[k]||'').trim()&&!fields[k]?.trim()))}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[plateLookup,plateLookupVin]);
+  },[plateLookups,plateLookupPlate,plateLookupVin]);
   const problems=[...vehicleIssues,...(provider?.issues||[])];
   async function assist(){
     if(busy)return;

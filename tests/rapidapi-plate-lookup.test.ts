@@ -276,3 +276,39 @@ test('web : timeout et erreur réseau, repli transparent', async () => {
   const r2 = await lookupPlateForWebForm('user-1', { formKey: '5f1c2a9e-3b7d-4c55-9a61-2d8e7f0b1c33', plate: PLATE }, { key: KEY, fetchImpl: net.impl, store: mem.store });
   assert.equal(r2.status, 'error');
 });
+
+test('brouillon : écart recalculé si le VIN est modifié après une recherche concordante ou un remplissage', async () => {
+  const mem = memoryDb();
+  mem.addDraft('d8', { fields: { registration: PLATE, vin: VIN_A } });
+  const f = fakeFetch(() => ({ status: 200, body: apiBody() }));
+  await enrichDraftFromPlate('d8', { key: KEY, fetchImpl: f.impl, store: mem.store });
+  const d = mem.drafts.get('d8');
+  assert.equal(await draftPlateVinNotice({ ...d, service: { fields: serviceFields } }, mem.store), null);
+  const later = await draftPlateVinNotice({ ...d, fields: { ...d.fields, vin: VIN_B }, service: { fields: serviceFields } }, mem.store);
+  assert.ok(later);
+  assert.equal(later!.api, VIN_A);
+  assert.equal(later!.existing, VIN_B);
+  // écart initial puis VIN remplacé par un troisième VIN toujours différent
+  const mem2 = memoryDb(); mem2.addDraft('d9', { fields: { registration: PLATE, vin: VIN_B } });
+  await enrichDraftFromPlate('d9', { key: KEY, fetchImpl: f.impl, store: mem2.store });
+  const third = await draftPlateVinNotice({ ...mem2.drafts.get('d9'), fields: { registration: PLATE, vin: 'VF1TESTCC00000003' }, service: { fields: serviceFields } }, mem2.store);
+  assert.ok(third);
+  assert.equal(f.calls.length, 2);
+});
+
+test('web : le VIN de la recherche est renvoyé même si le VIN initial correspond, sans nouvel appel', async () => {
+  const mem = memoryDb();
+  const f = fakeFetch(() => ({ status: 200, body: apiBody() }));
+  const opts = { key: KEY, fetchImpl: f.impl, store: mem.store };
+  const first = await lookupPlateForWebForm('user-1', { formKey: FORM, plate: PLATE, vin: VIN_A }, opts);
+  assert.equal(first.apiVin, VIN_A);
+  assert.equal(first.vinMismatch, null);
+  const cached = await lookupPlateForWebForm('user-1', { formKey: FORM, plate: PLATE, vin: VIN_B }, opts);
+  assert.equal(cached.apiVin, VIN_A);
+  assert.deepEqual(cached.vinMismatch, { existing: VIN_B, api: VIN_A });
+  // retour à une plaque précédente : résultat mémorisé restitué
+  await lookupPlateForWebForm('user-1', { formKey: FORM, plate: 'EF-456-GH' }, opts);
+  const back = await lookupPlateForWebForm('user-1', { formKey: FORM, plate: PLATE, vin: VIN_B }, opts);
+  assert.equal(back.apiVin, VIN_A);
+  assert.equal(f.calls.length, 2);
+});
