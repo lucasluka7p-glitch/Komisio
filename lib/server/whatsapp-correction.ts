@@ -46,6 +46,13 @@ async function freeWebBindingId(userId:string,orderId:string){
  const shared=await webBinding(userId);
  const busy=await db.whatsAppDraft.findFirst({where:{bindingId:shared.id,status:{in:ACTIVE}},select:{id:true,replacesOrderId:true}});
  if(!busy)return shared.id;
+ const marker=webMarker(userId);
+ // Réutiliser une liaison web dédiée libre du même compte avant d'en créer une nouvelle (pas d'accumulation).
+ const free=await db.whatsAppBinding.findFirst({
+  where:{userId,active:false,conversation:marker,phone:{startsWith:marker+':correction:'},drafts:{none:{status:{in:ACTIVE}}}},
+  orderBy:[{createdAt:'asc'},{id:'asc'}],select:{id:true},
+ });
+ if(free)return free.id;
  return (await dedicatedWebBinding(userId,orderId)).id;
 }
 async function conflictMessage(bindingId:string,orderId:string){
