@@ -1,7 +1,7 @@
 import { requireUser } from "@/lib/server/auth";
 import { db } from "@/lib/server/db";
 import { handle, json } from "@/lib/server/http";
-import { orderSummarySelect } from "@/lib/server/orders";
+import { attachSearchableRegistrations, orderSummarySelect } from "@/lib/server/orders";
 import { directProcessingEnabled } from "@/lib/server/workflow";
 import { TERMINAL_ORDER_STATUSES, draftWaitingReason, orderWaitingReason } from "@/lib/admin-pending";
 
@@ -41,7 +41,8 @@ export const GET = handle(async (request: Request) => {
       },
     }),
   ]);
-  const pendingOrders = orders.map(({ _count, ...order }) => {
+  const ordersWithPlates = await attachSearchableRegistrations(orders);
+  const pendingOrders = ordersWithPlates.map(({ _count, ...order }) => {
     const lastNote = order.events[0]?.note ?? null;
     return {
       ...order,

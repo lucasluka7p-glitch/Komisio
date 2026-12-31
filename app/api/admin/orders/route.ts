@@ -1,7 +1,7 @@
 import { requireUser } from "@/lib/server/auth";
 import { db } from "@/lib/server/db";
 import { handle } from "@/lib/server/http";
-import { orderSummarySelect, parseOrderListLimit } from "@/lib/server/orders";
+import { attachSearchableRegistrations, orderSummarySelect, parseOrderListLimit } from "@/lib/server/orders";
 import { computeOrderListEtag, matchesIfNoneMatch, notModifiedResponse } from "@/lib/server/order-list-etag";
 import { directProcessingEnabled } from "@/lib/server/workflow";
 
@@ -27,7 +27,8 @@ export const GET = handle(async (request: Request) => {
       },
     },
   });
-  const payload = rows.map(({ _count, ...order }) => ({
+  const rowsWithPlates = await attachSearchableRegistrations(rows);
+  const payload = rowsWithPlates.map(({ _count, ...order }) => ({
     ...order,
     documentsCount: _count.documents,
     summaryOnly: true,

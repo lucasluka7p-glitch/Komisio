@@ -631,12 +631,18 @@ export default function PartnerApp({
             const summary = updated.find((o: Order) => o.id === old.id);
             if (!summary) return old;
             if (!old.summaryOnly && summary.summaryOnly) {
-              const changed = summary.status !== old.status || summary.updatedAt !== old.updatedAt || summary.note !== old.note;
+              const changed =
+                summary.status !== old.status ||
+                summary.updatedAt !== old.updatedAt ||
+                summary.note !== old.note ||
+                summary.documentsCount !== old.documentsCount ||
+                summary.customerErrorExplanation?.text !== old.customerErrorExplanation?.text;
               return {
                 ...old,
                 status: summary.status,
                 note: summary.note || old.note,
                 updatedAt: summary.updatedAt,
+                documentsCount: summary.documentsCount,
                 customerErrorExplanation: summary.customerErrorExplanation ?? old.customerErrorExplanation,
                 summaryOnly: changed,
               };
@@ -2376,7 +2382,7 @@ function OrderDetail({
       if(!cancelled)onUpdate(mapOrder(raw.order||raw));
     }).catch(()=>{});
     return ()=>{cancelled=true;};
-  },[live,order.id,order.summaryOnly,order.updatedAt]);
+  },[live,order.id,order.summaryOnly,order.updatedAt,order.documentsCount]);
   const [response, setResponse] = useState(""),
     [docKey, setDocKey] = useState(
       order.documentDefinitions?.[0]?.key || "complement",

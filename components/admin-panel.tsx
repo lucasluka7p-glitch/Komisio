@@ -168,6 +168,9 @@ function mapPendingOrder(o: any): Order & { waitingReason?: string } {
   const deliveries = docs.filter((d: any) => d.kind === "DELIVERABLE").map((d: any) => ({ ...d, name: d.fileName, type: d.mimeType }));
   return {
     ...o,
+    fields: o.fields && typeof o.fields === "object" ? o.fields : {},
+    documentsCount: typeof o.documentsCount === "number" ? o.documentsCount : docs.filter((d: any) => d.kind === "ATTACHMENT" || !d.kind).length,
+    summaryOnly: o.summaryOnly === true,
     reference: String(o.number ?? o.reference ?? o.id.slice(-5)),
     serviceTitle: o.serviceName || o.service?.name || o.serviceTitle,
     amount: o.priceCents ?? o.amountCents ?? o.amount,

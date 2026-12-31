@@ -10,7 +10,7 @@ import { documentMatches } from "../document-matching";
 import { z } from "zod";
 import { isVehicleTransferService, usesStructuredCustomer, serviceCustomerName } from "../catalog";
 import { Prisma } from "@prisma/client";
-import { serializable } from "./db";
+import { db, serializable } from "./db";
 import { classifyAndPersistOrderInTx } from "./order-error-cause";
 import { HttpError } from "./http";
 import {
@@ -136,6 +136,33 @@ export function parseOrderListLimit(url: string, fallback: number, max: number):
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return fallback;
   return Math.min(max, parsed);
+}
+
+
+/**
+ * Charge uniquement le numéro d'immatriculation (sans transférer tout le JSON `fields` ni PII)
+ * afin de conserver la recherche par plaque dans les listes admin légères.
+ */
+export async function attachSearchableRegistrations<T extends { id: string }>(
+  rows: T[],
+  queryFn?: (ids: string[]) => Promise<Array<{ id: string; registration: string | null }>>,
+): Promise<Array<T & { fields: Record<string, string> }>> {
+  if (!rows.length) return [];
+  const ids = rows.map(row => row.id);
+  const plates = queryFn
+    ? await queryFn(ids)
+    : await db.$queryRaw<Array<{ id: string; registration: string | null }>>(
+        Prisma.sql`SELECT id, NULLIF(TRIM(COALESCE(fields->>'registration', fields->>'immatriculation', fields->>'plate', fields->>'licensePlate', '')), '') AS registration FROM "Order" WHERE id IN (${Prisma.join(ids)})`,
+      );
+  const byId = new Map<string, string>();
+  for (const item of plates) {
+    if (item.registration) byId.set(item.id, item.registration);
+  }
+  return rows.map(row => {
+    const registration = byId.get(row.id);
+    const fields: Record<string, string> = registration ? { registration } : {};
+    return { ...row, fields };
+  });
 }
 
 export const customerOrderInclude={...orderInclude,documents:{select:documentSelection,where:{OR:[{kind:'ATTACHMENT' as const},{kind:'PROVIDER_FEEDBACK' as const,publishedAt:{not:null}},{kind:'DELIVERABLE' as const,publishedAt:{not:null},order:{status:'COMPLETED' as const}}]}}} satisfies Prisma.OrderInclude;

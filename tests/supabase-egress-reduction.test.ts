@@ -19,7 +19,7 @@ import {
   invalidatePresidentSivConnectionCache,
   presidentSivConnectionMetaSelect,
 } from '../lib/server/platform-cache';
-import { orderSummarySelect, parseOrderListLimit } from '../lib/server/orders';
+import { attachSearchableRegistrations, orderSummarySelect, parseOrderListLimit } from '../lib/server/orders';
 import { matchesIfNoneMatch, notModifiedResponse } from '../lib/server/order-list-etag';
 import { orderWaitingReason } from '../lib/admin-pending';
 import { attachDeterministicExplanations, type ExplanationStore } from '../lib/server/siv24-error-context';
@@ -391,4 +391,27 @@ test('cache plateforme : hit en mémoire dans le TTL, expiration et invalidation
   const c4 = await getCachedPresidentSivConnectionMeta(store, { forceCache: true, now: 13_500, ttlMs: 10_000 });
   assert.equal(connReads, 3);
   assert.equal(c4?.version, 3);
+});
+
+test('listes admin légères : projection plaque seule pour la recherche et fields toujours initialisé', async () => {
+  const rows = [
+    { id: 'ord-a', number: 120, status: 'PROCESSING' },
+    { id: 'ord-b', number: 121, status: 'ACTION_REQUIRED' },
+  ];
+  const enriched = await attachSearchableRegistrations(rows, async ids => {
+    assert.deepEqual(ids, ['ord-a', 'ord-b']);
+    return [
+      { id: 'ord-a', registration: 'AA-123-BB' },
+      { id: 'ord-b', registration: null },
+    ];
+  });
+  assert.deepEqual(enriched[0].fields, { registration: 'AA-123-BB' });
+  // Même sans plaque, fields est un objet vide (jamais undefined) pour éviter tout TypeError au rendu détail
+  assert.deepEqual(enriched[1].fields, {});
+  assert.deepEqual(Object.entries(enriched[1].fields), []);
+  // Liste vide -> aucune requête
+  let called = false;
+  const empty = await attachSearchableRegistrations([], async () => { called = true; return []; });
+  assert.deepEqual(empty, []);
+  assert.equal(called, false);
 });
