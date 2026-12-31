@@ -1,4 +1,5 @@
 "use client";
+import { createVisibilityPoller } from '@/lib/client-polling';
 import {useEffect,useRef,useState} from 'react';
 import {Send,RefreshCw,Pause,FileText,Settings2} from 'lucide-react';
 import {Modal} from './ui';
@@ -12,7 +13,7 @@ export function SupplierPanel({isLive,bots,notify}:{isLive:boolean;bots:Bot[];no
  const [settings,setSettings]=useState(empty),[dispatches,setDispatches]=useState<Dispatch[]>([]),[botId,setBotId]=useState(''),[groups,setGroups]=useState<{id:string;name:string}[]>([]),[groupId,setGroupId]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[number,setNumber]=useState(''),[checking,setChecking]=useState<{id:string;action:'retry'|'acknowledge'}|null>(null);
  const requestKey=useRef(crypto.randomUUID());
  async function refresh(reset=false){if(!isLive)return;try{const data=await call('/api/admin/supplier');setDispatches(data.dispatches);setSettings(data.settings);if(reset){setBotId(data.settings.supplierBotId||bots.find(bot=>bot.connected)?.id||'');setGroupId(data.settings.supplierGroupId||'');}setError('');}catch(error){setError((error as Error).message);}}
- useEffect(()=>{void refresh(true);if(isLive){const changed=()=>void refresh();window.addEventListener('komisio-provider-changed',changed);const timer=setInterval(()=>void refresh(),10000);return()=>{clearInterval(timer);window.removeEventListener('komisio-provider-changed',changed);};}},[isLive]);
+ useEffect(()=>{void refresh(true);if(isLive){const changed=()=>void refresh();window.addEventListener('komisio-provider-changed',changed);const poller=createVisibilityPoller({run:()=>refresh(),getIntervalMs:()=>30000});poller.start();return()=>{poller.stop();window.removeEventListener('komisio-provider-changed',changed);};}},[isLive]);
  useEffect(()=>{if(!botId&&bots.length)setBotId(bots.find(bot=>bot.connected)?.id||bots[0].id);},[bots,botId]);
  async function act(data:unknown){if(busy)return;setBusy(true);try{await call('/api/admin/supplier',data);await refresh(true);window.dispatchEvent(new Event('komisio-provider-changed'));notify('Réglages et file fournisseur mis à jour.');setChecking(null);}catch(error){setError((error as Error).message);notify((error as Error).message,true);}finally{setBusy(false);}}
  async function loadGroups(){if(!botId)return;setBusy(true);try{const data=await call('/api/admin/whatsapp/groups?botId='+encodeURIComponent(botId));setGroups(data.groups);if(!data.groups.length)setError('Aucun groupe visible. Ajoutez le numéro du bot au groupe fournisseur, puis actualisez.');else setError('');}catch(error){setError((error as Error).message);}finally{setBusy(false);}}

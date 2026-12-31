@@ -72,6 +72,9 @@ export type Order = {
   status: OrderStatus;
   createdAt: string;
   documents: Attachment[];
+  documentsCount?: number;
+  summaryOnly?: boolean;
+  updatedAt?: string;
   providerFeedback?: Attachment[];
   fields: Record<string, string>;
   note?: string;

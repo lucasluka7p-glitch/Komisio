@@ -1,7 +1,8 @@
 "use client";
 import {DossierDateInput} from './dossier-date-input';
 import {isDossierDate,displayDate} from '@/lib/dossier-date';
-import { api, ApiError } from "@/lib/client-api";
+import { api, apiWithEtag, ApiError } from "@/lib/client-api";
+import { createVisibilityPoller, hasPendingSiv24Orders } from "@/lib/client-polling";
 export { api };
 import { ClientLogin } from "./client-login";
 import { OrderQuote } from "./order-quote";
@@ -158,6 +159,9 @@ function mapOrder(o: any): Order {
     deliverables:deliveries.length?deliveries:o.deliverables||(o.deliverable?[o.deliverable]:[]),
     note:
       [...(o.events || [])].reverse().find((e: any) => e.note)?.note || o.note,
+    fields: o.fields || {},
+    documentsCount: typeof o.documentsCount === "number" ? o.documentsCount : docs.filter((d: any) => d.kind === "ATTACHMENT" || !d.kind).length,
+    summaryOnly: o.summaryOnly === true,
     userName: o.user?.firstName || o.userName,
     documentDefinitions: o.formSnapshot?.requiredDocuments,
   };
@@ -590,49 +594,76 @@ export default function PartnerApp({
     }, 6000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [live, mustChangePassword, cryptoEnabled, payment?.id, payment?.status]);
+  const ordersRef = useRef<Order[]>(orders);
+  ordersRef.current = orders;
+  const selectedOrderRef = useRef<Order | null>(selectedOrder);
+  selectedOrderRef.current = selectedOrder;
   useEffect(() => {
     if (!live || mustChangePassword) return;
     const controller = new AbortController();
     const { signal } = controller;
     let updating = false;
     let refreshRequested = false;
-    const refresh = async () => {
-      if (document.hidden || signal.aborted) return;
+    let ordersEtag: string | null = null;
+    const ordersPath = profile.role === "ADMIN" ? "/api/admin/orders" : "/api/orders";
+    const refresh = async (includeCatalog = false) => {
+      if (document.visibilityState !== "visible" || signal.aborted) return;
       if (updating) { refreshRequested = true; return; }
       updating = true;
       try {
-        const [me, ord, catalogue, config] = await Promise.all([
+        const [me, ordRes, catalogue, config] = await Promise.all([
           api("/api/me", { signal }),
-          api(profile.role === "ADMIN" ? "/api/admin/orders" : "/api/orders", { signal }),
-          api(profile.role === "ADMIN" ? "/api/admin/services" : "/api/catalog", { signal }),
-          api('/api/config', { signal }),
+          apiWithEtag(ordersPath, includeCatalog ? null : ordersEtag, { signal }),
+          includeCatalog ? api(profile.role === "ADMIN" ? "/api/admin/services" : "/api/catalog", { signal }) : Promise.resolve(null),
+          includeCatalog ? api("/api/config", { signal }) : Promise.resolve(null),
         ]);
         if (signal.aborted) return;
-        setServices((catalogue.services || catalogue).map(mapService));
-        setCryptoEnabled(config.cryptoPaymentsEnabled === true);
-        const updated = (ord.orders || ord).map(mapOrder);
-        setOrders(updated);
+        if (catalogue) setServices((catalogue.services || catalogue).map(mapService));
+        if (config) setCryptoEnabled(config.cryptoPaymentsEnabled === true);
         setBalance(me.user.balanceCents); setReserved(me.user?.reservedCents || 0);
         setTransactions(mapLedger(me.ledger || []));
-        setSelectedOrder((old) =>
-          old ? updated.find((o: Order) => o.id === old.id) || old : null,
-        );
+        ordersEtag = ordRes.etag;
+        if (!ordRes.notModified) {
+          const updated = (ordRes.data.orders || ordRes.data).map(mapOrder);
+          setOrders(updated);
+          setSelectedOrder((old) => {
+            if (!old) return null;
+            const summary = updated.find((o: Order) => o.id === old.id);
+            if (!summary) return old;
+            if (!old.summaryOnly && summary.summaryOnly) {
+              const changed = summary.status !== old.status || summary.updatedAt !== old.updatedAt || summary.note !== old.note;
+              return {
+                ...old,
+                status: summary.status,
+                note: summary.note || old.note,
+                updatedAt: summary.updatedAt,
+                customerErrorExplanation: summary.customerErrorExplanation ?? old.customerErrorExplanation,
+                summaryOnly: changed,
+              };
+            }
+            return summary;
+          });
+        }
       } catch (error) {
         if (!signal.aborted && error instanceof ApiError && [401, 403].includes(error.status))
           clearSession("Votre accès a changé. Reconnectez-vous.");
       } finally {
         updating = false;
-        if (refreshRequested) { refreshRequested = false; void refresh(); }
+        if (refreshRequested) { refreshRequested = false; void refresh(false); }
       }
     };
-    const timer = setInterval(() => { if (!updating) void refresh(); }, 15000);
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("komisio:refresh", refresh);
+    const poller = createVisibilityPoller({
+      run: () => refresh(false),
+      // Rythme 15 s tant qu'un dossier attend SIV24 ou est ouvert, sinon 45 s.
+      getIntervalMs: () => (selectedOrderRef.current || hasPendingSiv24Orders(ordersRef.current)) ? 15000 : 45000,
+    });
+    const onManualRefresh = () => { void refresh(true); };
+    poller.start();
+    window.addEventListener("komisio:refresh", onManualRefresh);
     return () => {
       controller.abort();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("komisio:refresh", refresh);
+      poller.stop();
+      window.removeEventListener("komisio:refresh", onManualRefresh);
     };
   }, [live, mustChangePassword, profile.role]);
   const [komiOpen, setKomiOpen] = useState(false);
@@ -2338,6 +2369,14 @@ function OrderDetail({
   balance: number;
 }) {
   const [correction,setCorrection]=useState(false);
+  useEffect(()=>{
+    if(!live||!order.summaryOnly)return;
+    let cancelled=false;
+    api("/api/orders/"+order.id).then(raw=>{
+      if(!cancelled)onUpdate(mapOrder(raw.order||raw));
+    }).catch(()=>{});
+    return ()=>{cancelled=true;};
+  },[live,order.id,order.summaryOnly,order.updatedAt]);
   const [response, setResponse] = useState(""),
     [docKey, setDocKey] = useState(
       order.documentDefinitions?.[0]?.key || "complement",

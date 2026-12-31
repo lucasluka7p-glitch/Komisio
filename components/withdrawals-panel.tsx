@@ -1,4 +1,5 @@
 "use client";
+import { createVisibilityPoller } from '@/lib/client-polling';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, RefreshCw, ShieldCheck, ExternalLink, Clock } from "lucide-react";
 import { Modal } from "./ui";
@@ -58,7 +59,7 @@ export function WithdrawalsPanel({ isLive, admin = false, balance, onBalanceChan
   }
   useEffect(() => {
     void refresh();
-    if (isLive) { const timer = setInterval(() => void refresh(), 15000); return () => clearInterval(timer); }
+    if (isLive) { const poller = createVisibilityPoller({ run: () => refresh(), getIntervalMs: () => 60000 }); poller.start(); return () => poller.stop(); }
     // Reload on navigation: the demo shares this history between partner and admin.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLive, admin]);

@@ -1,3 +1,5 @@
+import {getCachedWorkflowSettings,getCachedPresidentSivConnectionMeta,invalidateWorkflowSettingsCache,invalidatePresidentSivConnectionCache} from './platform-cache';
+import {notifyPresidentSivWork} from './presidentsiv-wake';
 import {resolveStrictSiretFields,sirenResolutionMessage,blockingSourceSirenFailures,resolvedSirenUpdateWhere,persistResolvedSirenFields} from './siren-resolution';
 import {recordSignal} from './operations-signals';
 import {accountingCustomerRequiredAlert,assessCachedProviderBilling,assessLiveProviderBilling,selectProviderBilling,rejectedBeforeCreation} from '../provider-billing';
@@ -27,7 +29,7 @@ function record(value:unknown):Record<string,string>{return value&&typeof value=
 function prepared(submission:PresidentSivSubmission,order:ProviderOrder){return preparePresidentSiv({...order,fields:submission.sourceFields},record(submission.overrides));}
 function preparedData(value:ReturnType<typeof preparePresidentSiv>){return {demarcheType:value.demarcheType,clientName:value.clientName,payload:value.payload as Prisma.InputJsonObject,missing:value.missing,issues:value.issues};}
 function hasLease(date:Date|null){return !!date&&date.getTime()>Date.now()-leaseTimeout;}
-function client(connection:PresidentSivConnection){return new PresidentSivClient(decryptPresidentSiv(connection.tokenEncrypted,'token'),connection.cookiesEncrypted?decryptPresidentSiv(connection.cookiesEncrypted,'cookies'):undefined);}
+function client(connection:{tokenEncrypted:string;cookiesEncrypted:string|null}){return new PresidentSivClient(decryptPresidentSiv(connection.tokenEncrypted,'token'),connection.cookiesEncrypted?decryptPresidentSiv(connection.cookiesEncrypted,'cookies'):undefined);}
 async function sourceFields(tx:Prisma.TransactionClient,order:ProviderOrder,documentIds:string[]){
  const files=documentIds.length?await tx.whatsAppFile.findMany({where:{documentId:{in:documentIds}},select:{extraction:true,fieldKey:true}}):[];
  return mergeProviderSources(record(order.fields),files);
@@ -64,7 +66,8 @@ export async function queuePresidentSivDossier(tx:Prisma.TransactionClient,order
  const needsReview=Boolean(reviewError||value.missing.length||value.issues.length);
  const initialStatus=needsReview?'NEEDS_REVIEW':!billingCheck.ready?'WAITING_BILLING':'PENDING';
  const initialError=needsReview?reviewError:!billingCheck.ready?billingCheck.message:null;
- await tx.presidentSivSubmission.create({data:{reference:`presidentsiv:${orderId}:config:${connection.configVersion}`,orderId,configVersion:connection.configVersion,sourceFields:fields,overrides,documentIds,...preparedData(value),status:initialStatus,error:initialError}});
+ await tx.presidentSivSubmission.create({data:{reference:`presidentsiv:${orderId}:config:${connection.configVersion}`,orderId,configVersion:connection.configVersion,sourceFields:fields,overrides,documentIds,...preparedData(value),status:initialStatus,error:initialError},select:{id:true}});
+ notifyPresidentSivWork();
  return true;
 }
 export async function queuePresidentSivSupplement(tx:Prisma.TransactionClient,orderId:string,documentId?:string,note?:{id:string;text:string}){
@@ -107,7 +110,7 @@ async function takeConnection(expectedVersion?:number){
 export async function refreshPresidentSivConnection(expectedVersion?:number,claim=false){
  const {connection,lockedAt}=await takeConnection(expectedVersion);let api:PresidentSivClient|undefined,result:ConnectionResult={status:'DISCONNECTED',lastError:'Le fournisseur est momentanément inaccessible.'};
  try{api=client(connection);if(claim&&connection.status!=='CONNECTED')await api.claimSession();result=await verifyConnection(api,connection.windowId);}catch{}
- finally{await db.presidentSivConnection.updateMany({where:{id:connectionId,sendingAt:lockedAt,configVersion:connection.configVersion},data:{...result,...(api?{cookiesEncrypted:encryptPresidentSiv(api.cookieJar(),'cookies')}:{}),checkedAt:new Date(),sendingAt:null,version:{increment:1}}});}
+ finally{await db.presidentSivConnection.updateMany({where:{id:connectionId,sendingAt:lockedAt,configVersion:connection.configVersion},data:{...result,...(api?{cookiesEncrypted:encryptPresidentSiv(api.cookieJar(),'cookies')}:{}),checkedAt:new Date(),sendingAt:null,version:{increment:1}}});invalidatePresidentSivConnectionCache();}
  return db.presidentSivConnection.findUniqueOrThrow({where:{id:connectionId}});
 }
 export async function presidentSivAdminState(orderId?:string){
@@ -147,7 +150,8 @@ export async function activatePresidentSiv(expectedVersion:number,actorId:string
  });
 }
 export async function pausePresidentSiv(expectedVersion:number,actorId:string){
- await serializable(async tx=>{const connection=await tx.presidentSivConnection.findUnique({where:{id:connectionId}});if(!connection||connection.version!==expectedVersion)throw new HttpError(409,'Les réglages ont changé. Actualisez la page.');await tx.presidentSivConnection.update({where:{id:connectionId},data:{enabled:false,version:{increment:1}}});await tx.auditLog.create({data:{actorId,action:'PRESIDENTSIV_PAUSE',targetId:connectionId,details:{paused:true}}});});
+ await serializable(async tx=>{const connection=await tx.presidentSivConnection.findUnique({where:{id:connectionId},select:{version:true}});if(!connection||connection.version!==expectedVersion)throw new HttpError(409,'Les réglages ont changé. Actualisez la page.');await tx.presidentSivConnection.update({where:{id:connectionId},data:{enabled:false,version:{increment:1}},select:{id:true}});await tx.auditLog.create({data:{actorId,action:'PRESIDENTSIV_PAUSE',targetId:connectionId,details:{paused:true}}});});
+ invalidatePresidentSivConnectionCache();
 }
 export async function savePresidentSivFields(submissionId:string,values:Record<string,string>,expectedVersion:number,actorId:string){
  {
@@ -266,21 +270,40 @@ export async function reconcileUnknownPresidentSivSubmission(submissionId:string
 
 export async function processPresidentSivOutbox(){
  const now=new Date(),expired=new Date(now.getTime()-leaseTimeout);
+ const [cachedWorkflow,cachedConnection]=await Promise.all([getCachedWorkflowSettings(),getCachedPresidentSivConnectionMeta()]);
+ if(cachedWorkflow?.processingDestination!=='PRESIDENTSIV'||!cachedConnection?.enabled){
+  return {configured:false,submitted:0,hasPending:false};
+ }
  await db.presidentSivSubmission.updateMany({where:{status:'SUBMITTING',lockedAt:{lt:expired}},data:{status:'UNKNOWN',lockedAt:null,error:'Envoi interrompu. Vérifiez le site fournisseur avant toute intervention.',version:{increment:1}}});
  await publishUnconfirmedTransmission();
+ if(cachedConnection.status==='BLOCKED')return {configured:true,submitted:0,waitingForConnection:true,hasPending:false};
+ // Pré-contrôle léger (id uniquement) avant de lire les jetons/cookies chiffrés et l'ordre complet.
+ const candidateWhere={configVersion:cachedConnection.configVersion,status:{in:['PENDING' as const,'WAITING_AUTH' as const,'WAITING_BILLING' as const,'REJECTED' as const]},OR:[{status:{in:['PENDING' as const,'WAITING_AUTH' as const]}},{status:'WAITING_BILLING' as const,updatedAt:{lt:new Date(Date.now()-30000)}},...(!cachedConnection.billingEnabled||cachedConnection.accountingCustomerId?[{status:'REJECTED' as const,responseHttpStatus:409,responseCode:'ACCOUNTING_CUSTOMER_REQUIRED',attempts:{lt:3},updatedAt:{lt:new Date(Date.now()-30000)}}]:[])]};
+ const precheck=await db.presidentSivSubmission.findFirst({where:candidateWhere,select:{id:true}});
+ if(!precheck){
+  const activePending=await db.presidentSivSubmission.findFirst({
+   where:{configVersion:cachedConnection.configVersion,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','SUBMITTING']}},
+   select:{id:true},
+  });
+  return {configured:true,submitted:0,hasPending:!!activePending};
+ }
  const claim=await serializable(async tx=>{
-  const [workflow,connection]=await Promise.all([tx.workflowSettings.findUnique({where:{id:'platform'}}),tx.presidentSivConnection.findUnique({where:{id:connectionId}})]);
+  const [workflow,connection]=await Promise.all([
+   tx.workflowSettings.findUnique({where:{id:'platform'},select:{id:true,processingDestination:true,sendingAt:true}}),
+   tx.presidentSivConnection.findUnique({where:{id:connectionId},select:{id:true,enabled:true,status:true,configVersion:true,windowId:true,sendingAt:true,checkedAt:true,billingEnabled:true,accountingCustomerId:true,tokenEncrypted:true,cookiesEncrypted:true}}),
+  ]);
   if(workflow?.processingDestination!=='PRESIDENTSIV'||!connection?.enabled)return null;
   if(hasLease(workflow.sendingAt)||hasLease(connection.sendingAt))return {waiting:true as const};
   if(connection.status==='BLOCKED')return {waiting:true as const};
   if(connection.status!=='CONNECTED'&&connection.checkedAt&&connection.checkedAt.getTime()>Date.now()-(connection.status==='WAITING_AUTH'?3000:15000))return {waiting:true as const};
   const row=await tx.presidentSivSubmission.findFirst({where:{configVersion:connection.configVersion,status:{in:['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED']},OR:[{status:{in:['PENDING','WAITING_AUTH']}},{status:'WAITING_BILLING',updatedAt:{lt:new Date(Date.now()-30000)}},...(!connection.billingEnabled||connection.accountingCustomerId?[{status:'REJECTED' as const,responseHttpStatus:409,responseCode:'ACCOUNTING_CUSTOMER_REQUIRED',attempts:{lt:3},updatedAt:{lt:new Date(Date.now()-30000)}}]:[])]},orderBy:{createdAt:'asc'},include:{order:{select:orderSelection}}});
   if(!row)return {idle:true as const};
-  if(await tx.providerCancellation.findUnique({where:{orderId:row.orderId}}))return {idle:true as const};
-  await tx.workflowSettings.update({where:{id:'platform'},data:{sendingAt:now}});await tx.presidentSivConnection.update({where:{id:connectionId},data:{sendingAt:now}});
+  if(await tx.providerCancellation.findUnique({where:{orderId:row.orderId},select:{orderId:true}}))return {idle:true as const};
+  await tx.workflowSettings.update({where:{id:'platform'},data:{sendingAt:now},select:{id:true}});
+  await tx.presidentSivConnection.update({where:{id:connectionId},data:{sendingAt:now},select:{id:true}});
   return {workflow,connection,row};
  });
- if(!claim)return {configured:false,submitted:0};if('idle'in claim)return {configured:true,submitted:0};if('waiting'in claim)return {configured:true,submitted:0,waitingForConnection:true};
+ if(!claim)return {configured:false,submitted:0,hasPending:false};if('idle'in claim)return {configured:true,submitted:0,hasPending:false};if('waiting'in claim)return {configured:true,submitted:0,waitingForConnection:true,hasPending:true};
  let api:PresidentSivClient|undefined,connectionState:ConnectionResult|undefined,started=false;
  try{
   api=client(claim.connection);connectionState=await verifyConnection(api,claim.connection.windowId);
@@ -325,17 +348,17 @@ export async function processPresidentSivOutbox(){
    await recordSignal({kind:'provider_billing_required',ref:'order:'+row.orderId});
    await publishUnconfirmedTransmission();return {configured:true,submitted:0,needsReview:true};
   }
-  const changed=await serializable(async tx=>{const [workflow,connection,current]=await Promise.all([tx.workflowSettings.findUnique({where:{id:'platform'}}),tx.presidentSivConnection.findUnique({where:{id:connectionId}}),tx.presidentSivSubmission.findUnique({where:{id:row.id}})]);if(await tx.providerCancellation.findUnique({where:{orderId:row.orderId}}))return false;if(workflow?.processingDestination!=='PRESIDENTSIV'||!connection?.enabled||connection.sendingAt?.getTime()!==now.getTime()||!current||current.version!==row.version||!['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED'].includes(current.status))return false;
+  const changed=await serializable(async tx=>{const [workflow,connection,current]=await Promise.all([tx.workflowSettings.findUnique({where:{id:'platform'},select:{processingDestination:true}}),tx.presidentSivConnection.findUnique({where:{id:connectionId},select:{enabled:true,sendingAt:true}}),tx.presidentSivSubmission.findUnique({where:{id:row.id},select:{version:true,status:true}})]);if(await tx.providerCancellation.findUnique({where:{orderId:row.orderId}}))return false;if(workflow?.processingDestination!=='PRESIDENTSIV'||!connection?.enabled||connection.sendingAt?.getTime()!==now.getTime()||!current||current.version!==row.version||!['PENDING','WAITING_AUTH','WAITING_BILLING','REJECTED'].includes(current.status))return false;
    if(await tx.supplierMessage.findFirst({where:{status:{in:['SENT','SENDING','UNKNOWN']},dispatch:{orderId:row.orderId}}})){await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:'NEEDS_REVIEW',error:'Ce dossier a déjà été transmis sur WhatsApp. Vérifiez son traitement.',version:{increment:1}}});return false;}
    if(await tx.presidentSivSubmission.findFirst({where:{orderId:row.orderId,id:{not:row.id},OR:[{attempts:{gt:0}},{externalReference:{not:null}}]}})){await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:'NEEDS_REVIEW',error:'Ce dossier possède déjà une transmission fournisseur. Vérifiez sa référence.',version:{increment:1}}});return false;}
-   await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:'SUBMITTING',responseHttpStatus:null,responseCode:null,lockedAt:now,attempts:{increment:1},version:{increment:1}}});return true;});
+   await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:'SUBMITTING',responseHttpStatus:null,responseCode:null,lockedAt:now,attempts:{increment:1},version:{increment:1}},select:{id:true}});return true;});
   if(!changed)return {configured:true,submitted:0};started=true;
   const response=await api.submit({demarcheType:value.demarcheType,clientName:row.clientName,payload:value.payload,...(billing.selected?{accountingCustomerId:billing.selected.id}:{})});
   const reference=response.body.reference;
   if(response.status>=200&&response.status<300&&response.body.ok!==false&&typeof reference==='string'&&/^[A-Za-z0-9_-]{1,120}$/.test(reference)){
    await serializable(async tx=>{const latest=await tx.presidentSivSubmission.findUniqueOrThrow({where:{id:row.id}});if(latest.attempts!==row.attempts+1||latest.externalReference&&latest.externalReference!==reference)return;
     const order=await tx.order.findUniqueOrThrow({where:{id:row.orderId},include:{user:true}}),review=latest.reviewRequired||order.status==='CANCELLED';
-    await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:review?'NEEDS_REVIEW':'SUBMITTED',reviewRequired:review,externalReference:reference,externalStatus:typeof response.body.status==='string'?response.body.status.slice(0,80):null,responseHttpStatus:response.status,responseCode:null,submittedAt:new Date(),lockedAt:null,error:review?latest.error:null,version:{increment:1}}});
+    await tx.presidentSivSubmission.update({where:{id:row.id},data:{status:review?'NEEDS_REVIEW':'SUBMITTED',reviewRequired:review,externalReference:reference,externalStatus:typeof response.body.status==='string'?response.body.status.slice(0,80):null,responseHttpStatus:response.status,responseCode:null,submittedAt:new Date(),lockedAt:null,error:review?latest.error:null,version:{increment:1}},select:{id:true}});
     if(order.status!=='CANCELLED')await queueCustomerNotification(tx,order.user,`📤 Dossier #${order.number} transmis au fournisseur.\nRéférence : ${reference}\nLes retours et livrables arriveront ici.`,undefined,undefined,undefined,order.id);
     const lastEvent=await tx.orderEvent.findFirst({where:{orderId:order.id},orderBy:{createdAt:'desc'},select:{note:true}});
     const resumed=order.status==='ACTION_REQUIRED'&&(lastEvent?.note===billingTransmissionNote||lastEvent?.note===accountingCustomerRequiredNote);
@@ -394,7 +417,8 @@ export async function refreshPresidentSivBilling(expectedVersion?:number){
  try{
   api=client(connection);const response=await api.accounting();if(response.status!==200)throw new HttpError(502,'Les clients de facturation fournisseur sont indisponibles.');
   const view=selectProviderBilling(response.body,connection.accountingCustomerId);
-  await db.presidentSivConnection.update({where:{id:connectionId},data:{billingEnabled:view.enabled,billingCustomers:view.customers,billingCheckedAt:new Date(),...(view.selected?{accountingCustomerId:view.selected.id,accountingCustomerName:view.selected.name}:{}),version:{increment:1}}});
+  await db.presidentSivConnection.update({where:{id:connectionId},data:{billingEnabled:view.enabled,billingCustomers:view.customers,billingCheckedAt:new Date(),...(view.selected?{accountingCustomerId:view.selected.id,accountingCustomerName:view.selected.name}:{}),version:{increment:1}},select:{id:true}});
+  invalidatePresidentSivConnectionCache();
  }finally{await db.presidentSivConnection.updateMany({where:{id:connectionId,sendingAt:lockedAt},data:{sendingAt:null,...(api?{cookiesEncrypted:encryptPresidentSiv(api.cookieJar(),'cookies')}:{} )}});}
 }
 export async function savePresidentSivBilling(id:string,expectedVersion:number,actorId:string){
@@ -402,7 +426,7 @@ export async function savePresidentSivBilling(id:string,expectedVersion:number,a
   const connection=await tx.presidentSivConnection.findUniqueOrThrow({where:{id:connectionId}});
   if(connection.version!==expectedVersion||hasLease(connection.sendingAt))throw new HttpError(409,'Les réglages ont changé. Actualisez la page.');
   const selected=(connection.billingCustomers as {id:string;name:string}[]).find(c=>c.id===id);if(!selected)throw new HttpError(400,'Choisissez un client de facturation actif dans la liste chargée.');
-  await tx.presidentSivConnection.update({where:{id:connectionId},data:{accountingCustomerId:selected.id,accountingCustomerName:selected.name,version:{increment:1}}});
+  await tx.presidentSivConnection.update({where:{id:connectionId},data:{accountingCustomerId:selected.id,accountingCustomerName:selected.name,version:{increment:1}},select:{id:true}});
   await tx.presidentSivSubmission.updateMany({where:{configVersion:connection.configVersion,status:'WAITING_BILLING'},data:{status:'PENDING',error:null,version:{increment:1}}});
   await tx.auditLog.create({data:{actorId,action:'PRESIDENTSIV_BILLING_SELECTED',targetId:connectionId,details:{accountingCustomerId:id}}});
  });

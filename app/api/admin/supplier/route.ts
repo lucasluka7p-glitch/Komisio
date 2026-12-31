@@ -4,6 +4,7 @@ import { db,serializable } from '@/lib/server/db';
 import { body,handle,HttpError,json } from '@/lib/server/http';
 import { whatsappBotIdPattern,whatsappBridgeGet } from '@/lib/server/whatsapp-bots';
 import { queueSupplierDossier } from '@/lib/server/supplier';
+import { invalidateWorkflowSettingsCache, invalidatePresidentSivConnectionCache } from '@/lib/server/platform-cache';
 const input=z.discriminatedUnion('action',[
  z.object({action:z.literal('automatic'),enabled:z.boolean(),expectedVersion:z.number().int().min(0)}).strict(),
  z.object({action:z.literal('mode'),directProcessing:z.boolean(),expectedVersion:z.number().int().min(0)}).strict(),
@@ -28,7 +29,7 @@ export const POST=handle(async(request:Request)=>{
   if(!group)throw new HttpError(400,'Le bot ne voit pas ce groupe. Ajoutez-le au groupe puis actualisez la liste.');
   groupName=String(group.name||'Fournisseur').slice(0,120);
  }
- return json(await serializable(async tx=>{
+ const result = await serializable(async tx=>{
   const settings=await tx.workflowSettings.upsert({where:{id:'platform'},create:{id:'platform'},update:{}});
   if('expectedVersion'in value&&value.expectedVersion!==settings.version)throw new HttpError(409,'Les réglages ont changé. Actualisez la page.');
   if(value.action==='automatic'){
@@ -70,5 +71,8 @@ export const POST=handle(async(request:Request)=>{
   }
   await tx.auditLog.create({data:{actorId:admin.id,action:'SUPPLIER_'+value.action.toUpperCase(),targetId:'platform',details:value}});
   return {ok:true};
- }));
+ });
+ invalidateWorkflowSettingsCache();
+ if(value.action==='configure')invalidatePresidentSivConnectionCache();
+ return json(result);
 });
