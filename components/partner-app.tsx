@@ -21,6 +21,7 @@ import { OriginalDocumentPanel } from "./original-document";
 import { WithdrawalsPanel } from "./withdrawals-panel";
 import { cryptoPaymentsPausedMessage } from '@/lib/crypto-availability';
 import { useState, useEffect, useRef, type FormEvent } from "react";
+import { validateWizardStep, wizardErrorSummary, serverErrorIssue, revealWizardField, wizardFieldDomId, wizardErrorDomId, WIZARD_KEYS, type WizardControl, type WizardIssue } from '@/lib/wizard-validation';
 import {
   LayoutDashboard,
   Layers,
@@ -1786,6 +1787,10 @@ function OrderWizard({
     if(!busy)onPause({key:key.current,serviceId:service.id,step,name,email,message,manual,answers,docs,readings});
   }
   const formRef = useRef<HTMLFormElement>(null);
+  // Validation contrôlée par Komisio : l’étape dont « Continuer » a été bloqué, et l’erreur serveur du dernier envoi.
+  const [checkedStep,setCheckedStep]=useState<number|null>(null);
+  const [serverIssue,setServerIssue]=useState<WizardIssue|null>(null);
+  const pendingReveal=useRef<string|null>(null);
   const isVehicleTransfer = isVehicleTransferService(service.id);
   const structuredCustomer = usesStructuredCustomer(service.id);
   const direct=service.directProcessing===true;
@@ -1829,30 +1834,81 @@ function OrderWizard({
       setBusy(false);
     }
   }
+  const missingDocuments=service.documents.flatMap((label, i) =>
+    service.documentRequired?.[i] !== false &&
+    !docs.some(
+      (d) => d.fieldKey === (service.documentKeys?.[i] || label)||readings[d.fieldKey]?.detectedKeys?.includes(service.documentKeys?.[i]||label),
+    ) ? [{ key: service.documentKeys?.[i] || label, label }] : []);
+  const knownFields:{key:string;label:string}[]=provider
+    ? supplierFields.map(f=>({key:f.key,label:f.label.replace("AAAA-MM-JJ","JJ/MM/AAAA")}))
+    : [...(structuredCustomer?[]:[{key:WIZARD_KEYS.customerName,label:'Nom complet du client'},{key:WIZARD_KEYS.customerEmail,label:'Adresse e-mail'}]),...service.fields.map(f=>({key:f.key,label:f.label}))];
+  function stepControls(target:number):WizardControl[]{
+    if(target===0){
+      if(provider)return supplierFields.map(f=>({key:f.key,label:f.label.replace("AAAA-MM-JJ","JJ/MM/AAAA"),value:f.value,required:f.required,type:f.type,dateInput:isDossierDate(f),field:f,disabled:busy}));
+      return [
+        ...(structuredCustomer?[]:[
+          {key:WIZARD_KEYS.customerName,label:'Nom complet du client',value:name,required:true},
+          {key:WIZARD_KEYS.customerEmail,label:'Adresse e-mail',value:email,type:'email'},
+        ]),
+        ...service.fields.map((f):WizardControl=>({key:f.key,label:f.label,value:fields[f.key]||"",required:f.required,type:f.type,
+          min:f.type==='number'?0:undefined,step:f.type==='number'?1:undefined,dateInput:isDossierDate(f),field:f})),
+      ];
+    }
+    if(target===2)return [
+      ...(live&&routes&&routes.length?[{key:WIZARD_KEYS.route,label:'Envoi WhatsApp du résultat et des pièces',value:route,required:true,type:'select'}]:[]),
+      {key:WIZARD_KEYS.consent,label:'Confirmation de l’exactitude des informations',value:'',required:true,type:'checkbox',checked:consent},
+    ];
+    return [];
+  }
+  function validateStep(target:number):WizardIssue[]{
+    return validateWizardStep({step:target,controls:stepControls(target),missing:provider?.missing,problems,missingDocuments,knownFields});
+  }
+  const firstIssueKey=(issues:WizardIssue[])=>issues.find(issue=>issue.key!==null)?.key??null;
+  function revealIssues(issues:WizardIssue[]){
+    const key=firstIssueKey(issues);
+    requestAnimationFrame(()=>{
+      const target=key?document.getElementById(wizardFieldDomId(key)):null;
+      const summary=formRef.current?.querySelector<HTMLElement>('.wizard-error-summary');
+      if(target)revealWizardField(target.closest<HTMLElement>('label')??target);
+      else if(summary){summary.focus({preventScroll:true});revealWizardField(summary,{focus:false});}
+    });
+  }
+  const stepIssues=checkedStep===step?validateStep(step):[];
+  const summaryIssues:WizardIssue[]=step===2&&serverIssue?[serverIssue,...stepIssues]:stepIssues;
+  const fieldError=(key:string)=>stepIssues.find(issue=>issue.key===key)?.message??(step===0&&serverIssue?.key===key?serverIssue.message:undefined);
+  const fieldProps=(key:string)=>{
+    const error=fieldError(key);
+    return {'data-wizard-key':key,id:wizardFieldDomId(key),...(error?{'aria-invalid':true as const,'aria-describedby':wizardErrorDomId(key)}:{})};
+  };
+  const fieldMessage=(key:string)=>{
+    const error=fieldError(key);
+    return error?<small className="wizard-field-error" id={wizardErrorDomId(key)}>{error}</small>:null;
+  };
+  useEffect(()=>{
+    const key=pendingReveal.current;
+    if(key===null||checkedStep!==step)return;
+    pendingReveal.current=null;
+    const target=document.getElementById(wizardFieldDomId(key));
+    if(target)revealWizardField(target.closest<HTMLElement>('label')??target);
+  },[step,checkedStep]);
   async function submit(e: FormEvent) {
     e.preventDefault();
     if(busy)return;
     if (step < 2) {
-      if(step===0&&(problems.length||provider?.missing.length)){
-        notify(problems[0]||'Complétez les champs obligatoires avant de poursuivre.',true);return;
-      }
-      if (
-        step === 1 &&
-        service.documents.some(
-          (label, i) =>
-            service.documentRequired?.[i] !== false &&
-            !docs.some(
-              (d) => d.fieldKey === (service.documentKeys?.[i] || label)||readings[d.fieldKey]?.detectedKeys?.includes(service.documentKeys?.[i]||label),
-            ),
-        )
-      ) {
-        notify("Ajoutez toutes les pièces demandées pour poursuivre.", true);
-        return;
-      }
+      const issues=validateStep(step);
+      setCheckedStep(step);
+      if(issues.length){revealIssues(issues);return;}
+      setCheckedStep(null);
       setStep(visibleSteps[stepIndex + 1]?.id ?? 2);
       return;
     }
+    // Reprise d’un dossier mis en pause directement à la confirmation : mêmes contrôles que les étapes précédentes.
+    for (const previous of visibleSteps.filter(item=>item.id<2).map(item=>item.id)) {
+      const issues=validateStep(previous);
+      if(issues.length){setStep(previous);setCheckedStep(previous);pendingReveal.current=firstIssueKey(issues);return;}
+    }
     if (!consent || (live&&(routes===null||routeError||(!route&&routes.length>0)))) return;
+    setServerIssue(null);
     setBusy(true);
     try {
       if (live) {
@@ -1929,6 +1985,8 @@ function OrderWizard({
           });
       }
     } catch (e) {
+      const issue=serverErrorIssue((e as Error).message,knownFields);
+      setServerIssue(issue);
       notify((e as Error).message, true);
     } finally {
       setBusy(false);
@@ -1954,7 +2012,7 @@ function OrderWizard({
         ))}
       </div>
       <KomiStepHelp service={service} step={step} />
-      <form ref={formRef} onSubmit={submit}>
+      <form ref={formRef} onSubmit={submit} noValidate onChange={()=>{if(serverIssue)setServerIssue(null);}}>
         {step === 0 && (
           <div className="wizard-content">
             <h3>{isVehicleTransfer ? "Informations du véhicule et de l’acquéreur" : structuredCustomer ? "Informations du dossier" : "Parlons de votre client"}</h3>
@@ -1978,31 +2036,35 @@ function OrderWizard({
             <div className="form-grid">
               {provider&&supplierFields.map(f=><label key={f.key} className="form-field">
                 {f.label.replace("AAAA-MM-JJ","JJ/MM/AAAA")} {f.required&&<span>*</span>}
-                {f.type==='select'?<select disabled={busy} required={f.required} value={f.value} onChange={event=>{
+                {f.type==='select'?<select {...fieldProps(f.key)} disabled={busy} required={f.required} value={f.value} onChange={event=>{
                    const next={...answers,[f.key]:event.target.value};
                    const visible=preparePresidentSiv({number:1,serviceId:service.id,serviceName:service.title,customerName:'',fields:source},next).fields;
                    setAnswers(Object.fromEntries(visible.filter(v=>Object.hasOwn(next,v.key)).map(v=>[v.key,next[v.key]])));
                 }}>
                   <option value="">Choisir…</option>
                   {f.options?.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>:isDossierDate(f)?<DossierDateInput field={f} disabled={busy} required={f.required} value={answers[f.key]??f.value} change={value=>setAnswers(old=>({...old,[f.key]:value}))}/>:<input disabled={busy} required={f.required} type={f.type} maxLength={500}
+                </select>:isDossierDate(f)?<DossierDateInput {...fieldProps(f.key)} field={f} disabled={busy} required={f.required} value={answers[f.key]??f.value} change={value=>setAnswers(old=>({...old,[f.key]:value}))}/>:<input {...fieldProps(f.key)} disabled={busy} required={f.required} type={f.type} maxLength={500}
                   value={answers[f.key]??f.value} placeholder={f.label}
                   onChange={event=>setAnswers({...answers,[f.key]:event.target.value})}/>}
+                {fieldMessage(f.key)}
               </label>)}
               {!provider&&!structuredCustomer && <>
               <label className="form-field">
                 Nom complet du client <span>*</span>
                 <input
+                  {...fieldProps(WIZARD_KEYS.customerName)}
                   autoComplete="name"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Prénom et nom"
                 />
+                {fieldMessage(WIZARD_KEYS.customerName)}
               </label>
               <label className="form-field">
                 Adresse e-mail
                 <input
+                  {...fieldProps(WIZARD_KEYS.customerEmail)}
                   type="email"
                   autoComplete="email"
                   inputMode="email"
@@ -2010,13 +2072,15 @@ function OrderWizard({
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="client@exemple.fr"
                 />
+                {fieldMessage(WIZARD_KEYS.customerEmail)}
               </label>
               </>}
               {!provider&&service.fields.map((f) => (
                 <label key={f.key} className="form-field">
                   {f.label} {f.required && <span>*</span>}
-                  {isDossierDate(f)?<DossierDateInput field={f} required={f.required} value={fields[f.key]||""} change={value=>setFields({...fields,[f.key]:value})}/>:f.type === "textarea" ? (
+                  {isDossierDate(f)?<DossierDateInput {...fieldProps(f.key)} field={f} required={f.required} value={fields[f.key]||""} change={value=>setFields({...fields,[f.key]:value})}/>:f.type === "textarea" ? (
                     <textarea
+                      {...fieldProps(f.key)}
                       required={f.required}
                       value={fields[f.key] || ""}
                       onChange={(e) =>
@@ -2026,6 +2090,7 @@ function OrderWizard({
                     />
                   ) : f.type === "select" ? (
                     <select
+                      {...fieldProps(f.key)}
                       required={f.required}
                       value={fields[f.key] || ""}
                       onChange={(e) =>
@@ -2041,6 +2106,7 @@ function OrderWizard({
                     </select>
                   ) : (
                     <input
+                      {...fieldProps(f.key)}
                       required={f.required}
                       type={
                         f.type === "email"
@@ -2060,6 +2126,7 @@ function OrderWizard({
                       placeholder={f.label}
                     />
                   )}
+                  {fieldMessage(f.key)}
                 </label>
               ))}
             </div>
@@ -2087,8 +2154,10 @@ function OrderWizard({
                 const image = service.documentTypes?.[i] === "image";
                 return (
                   <label
-                    className={"upload-zone " + (d ? "has-file" : "")}
+                    className={"upload-zone " + (d ? "has-file" : "") + (fieldError(WIZARD_KEYS.document(fieldKey)) ? " wizard-upload-error" : "")}
                     key={label}
+                    id={wizardFieldDomId(WIZARD_KEYS.document(fieldKey))}
+                    tabIndex={-1}
                   >
                     {d ? <CheckCircle2 size={22} /> : <Upload size={22} />}
                     <div>
@@ -2107,6 +2176,7 @@ function OrderWizard({
                     <span className="upload-action">
                       {d ? d.fieldKey===fieldKey?"Remplacer":"Ajouter séparément" : "Parcourir"}
                     </span>
+                    {fieldMessage(WIZARD_KEYS.document(fieldKey))}
                     <input
                       type="file"
                       accept={video ? "video/mp4,video/quicktime,.mp4,.mov" : image ? ".pdf,image/jpeg,image/png,.jpg,.jpeg,.png" : ".pdf,.jpg,.jpeg,.png"}
@@ -2155,7 +2225,7 @@ function OrderWizard({
                 <p>Le motif et le justificatif disponible apparaîtront dans « Mes dossiers ».</p>
                 {routes===null?<p role="status">Recherche de vos conversations WhatsApp…</p>:routes.length?<label className="form-field">
                   Envoi WhatsApp du résultat et des pièces
-                  <select value={route} required onChange={event=>{setRoute(event.target.value);setConsent(false);}}>
+                  <select {...fieldProps(WIZARD_KEYS.route)} value={route} required onChange={event=>{setRoute(event.target.value);setConsent(false);}}>
                     {routes.length>1&&<option value="">Choisissez une conversation</option>}
                     {routes.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
                     <option value="site">Site uniquement</option>
@@ -2166,6 +2236,7 @@ function OrderWizard({
             </div>
             <label className="consent">
               <input
+                {...fieldProps(WIZARD_KEYS.consent)}
                 type="checkbox"
                 required
                 checked={consent}
@@ -2187,6 +2258,13 @@ function OrderWizard({
           </div>
         )}
         <button type="button" className="button button-secondary pause-form" disabled={busy} onClick={pause}>Mettre en pause dans cet onglet</button>
+        {summaryIssues.length>0&&<WizardErrorSummary issues={summaryIssues} onGoTo={(key)=>{
+          if(step===2&&serverIssue&&key===serverIssue.key&&key!==null&&visibleSteps.some(item=>item.id===0)){
+            setStep(0);setCheckedStep(0);pendingReveal.current=key;return;
+          }
+          const target=document.getElementById(wizardFieldDomId(key));
+          if(target)revealWizardField(target.closest<HTMLElement>('label')??target);
+        }}/>}
         <div className="modal-footer">
           <button
             type="button"
@@ -2221,6 +2299,20 @@ function OrderWizard({
       </form>
     </Modal>
   );
+}
+function WizardErrorSummary({issues,onGoTo}:{issues:WizardIssue[];onGoTo:(key:string)=>void}){
+  const first=issues.find(issue=>issue.key!==null);
+  const general=issues.filter(issue=>issue.key===null);
+  const count=new Set(issues.filter(issue=>issue.key!==null).map(issue=>issue.key)).size;
+  return <div className="notice wizard-error-summary" role="alert" tabIndex={-1} id="wizard-error-summary">
+    <Info size={17}/>
+    <div>
+      {count>0&&<strong>{first?<a href={'#'+wizardFieldDomId(first.key!)} onClick={event=>{event.preventDefault();onGoTo(first.key!);}}>{wizardErrorSummary(issues)}</a>:wizardErrorSummary(issues)}</strong>}
+      {count===0&&<strong>{wizardErrorSummary(issues)}</strong>}
+      {general.map(issue=><p key={issue.message}>{issue.message}</p>)}
+      {count>0&&issues.filter(issue=>issue.key!==null&&issue.message!=='Ce champ est obligatoire.'&&!/^Ajoutez cette pièce/.test(issue.message)).map(issue=><p key={issue.key+'|'+issue.message}>{issue.label?<><b>{issue.label}</b> : </>:null}{issue.message}</p>)}
+    </div>
+  </div>;
 }
 function OrderDetail({
   services,onCorrected,order,

@@ -17,3 +17,11 @@
 .web-result .web-result-plate{display:block;font-weight:600;margin:5px 0}
 .wizard-content .upload-zone small{display:block;white-space:normal;line-height:1.45}
 @media(max-width:520px){.web-review,.web-result{padding:14px}.web-review dl>div{grid-template-columns:1fr;gap:4px}}
+.wizard-field-error{display:block;color:#b3261e;font-size:12.5px;font-weight:550;line-height:1.45;margin-top:-2px}
+.wizard-content select[aria-invalid=true],.wizard-content textarea[aria-invalid=true]{border-color:#bc3939}
+.upload-zone.wizard-upload-error{border-color:#bc3939}
+.wizard-error-summary{border-left:4px solid #bc3939;background:rgba(188,57,57,.06);margin:16px 0 0;outline:none;scroll-margin-bottom:120px}
+.wizard-error-summary strong{display:block;color:#b3261e;font-size:14px}
+.wizard-error-summary a{color:#b3261e;text-decoration:underline;text-underline-offset:2px}
+.wizard-error-summary p{margin:4px 0 0;font-size:13px;line-height:1.5}
+.wizard-content label,.wizard-content .upload-zone{scroll-margin-top:96px;scroll-margin-bottom:140px}
