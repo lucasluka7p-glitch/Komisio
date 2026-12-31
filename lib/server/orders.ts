@@ -140,7 +140,7 @@ export async function createOrder(
     if(channel?.automatic){const workflow=await tx.workflowSettings.findUnique({where:{id:'platform'}});if(!workflow?.directProcessing||!workflow.whatsappAutoSubmit)throw new HttpError(409,'Le dépôt automatique est désactivé.');}
     if(channel?.draftId&&!draft)throw new HttpError(409,'Le dossier WhatsApp ne peut plus être déposé.');
     const webCorrection=draft?.replacesOrderId&&!whatsappBinding&&await tx.whatsAppBinding.findFirst({
-      where:{id:draft.bindingId,userId,active:false,conversation:'web:'+userId,phone:'web:'+userId}
+      where:{id:draft.bindingId,userId,active:false,conversation:'web:'+userId,OR:[{phone:'web:'+userId},{phone:{startsWith:'web:'+userId+':correction:'}}]}
     });
     if(channel&&!webCorrection&&(!whatsappBinding||user.pricingVersion<1))throw new HttpError(403,'Accès WhatsApp indisponible.');
     // A verified admin is acting with their own session, not the client's temporary password.

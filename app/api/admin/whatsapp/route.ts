@@ -11,7 +11,7 @@ const internationalPhone=z.string().max(100).transform((value,context)=>{
 export const GET = handle(async (request: Request) => {
   await requireUser(request, true);
   const [bindings, drafts, jobs, outbox, ocr] = await Promise.all([
-    db.whatsAppBinding.findMany({ take: 500, include: { user: { select: { firstName: true, login: true } } } }),
+    db.whatsAppBinding.findMany({ where: { NOT: { active: false, conversation: { startsWith: 'web:' } } }, orderBy: { createdAt: 'desc' }, take: 500, include: { user: { select: { firstName: true, login: true } } } }),
     db.whatsAppDraft.findMany({ orderBy: { updatedAt: "desc" }, take: 100, select: { id: true, userId: true, serviceId: true, status: true, version: true, orderId: true } }),
     db.whatsAppInbound.findMany({ where: { status: { not: "DONE" } }, orderBy: { createdAt: "desc" }, take: 50, select: { id: true, status: true, attempts: true, error: true } }),
     db.whatsAppOutbox.findMany({ where: { status: { not: "SENT" } }, orderBy: { createdAt: "desc" }, take: 50, select: { id: true, status: true, attempts: true, error: true } }), documentOcrAvailability(),
