@@ -1,4 +1,5 @@
 "use client";
+import { createVisibilityPoller } from '@/lib/client-polling';
 import {DossierDateInput} from './dossier-date-input';
 import {isDossierDate,fieldDateValue,displayDate} from '@/lib/dossier-date';
 import { useEffect, useState, type ReactNode } from "react";
@@ -80,7 +81,7 @@ export function WhatsAppDrafts({ services, isLive, notify, admin = false, onSubm
       setLoadError("");
     } catch (e) { setLoadError((e as Error).message); } finally { setLoading(false); }
   }
-  useEffect(() => { void refresh(); if (isLive && !focusedDraft) { const timer = setInterval(() => void refresh(), 15000); return () => clearInterval(timer); } }, [isLive, admin, focusedDraft?.id]);
+  useEffect(() => { void refresh(); if (isLive && !focusedDraft) { const poller = createVisibilityPoller({ run: () => refresh(), getIntervalMs: () => 45000 }); poller.start(); return () => poller.stop(); } }, [isLive, admin, focusedDraft?.id]);
   useEffect(() => { if (focusedDraft && !detail && !busy) setItems([focusedDraft]); }, [focusedDraft, detail, busy]);
   function demoSave(next: WhatsAppDraftView[]) { localStorage.setItem(key, JSON.stringify(next)); setItems(next); }
   async function open(draft: WhatsAppDraftView, preserve=false) {

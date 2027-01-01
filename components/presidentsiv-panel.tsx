@@ -1,4 +1,5 @@
 "use client";
+import { createVisibilityPoller } from '@/lib/client-polling';
 
 import {providerQueue,providerStatusLabels} from '@/lib/presidentsiv-status';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -90,13 +91,22 @@ export function PresidentSivPanel({isLive,notify}:{isLive:boolean;notify:(messag
    setSettings({...initial,...data.settings});setSubmissions(Array.isArray(data.submissions)?data.submissions:[]);setCatalog(data.services||[]);setLimited(!!data.limited);setLoadError('');setLoaded(true);return data;
   }catch(error){if(sequence===fetchSequence.current)setLoadError((error as Error).message);}
  }
+ const submissionsRef=useRef<Submission[]>(submissions);
+ submissionsRef.current=submissions;
  useEffect(()=>{
   void refresh();
   if(!isLive)return;
   const changed=()=>{if(!busyRef.current)void refresh();};
   window.addEventListener(changedEvent,changed);
-  const timer=setInterval(()=>{if(!busyRef.current)void refresh();},10000);
-  return()=>{clearInterval(timer);window.removeEventListener(changedEvent,changed);fetchSequence.current++;};
+  const poller=createVisibilityPoller({
+   run:()=>{if(!busyRef.current)return refresh();},
+   getIntervalMs:()=>{
+    const hasActive=submissionsRef.current.some(s=>['PENDING','SUBMITTING','WAITING_AUTH'].includes(s.status)||(s.status==='SUBMITTED'&&!['COMPLETED','FAILED','REFUSED','CANCELLED'].includes(s.externalStatus||'')));
+    return hasActive?15000:45000;
+   },
+  });
+  poller.start();
+  return()=>{poller.stop();window.removeEventListener(changedEvent,changed);fetchSequence.current++;};
  },[isLive]);
 
  async function act(data:unknown,message:string,onSuccess?:()=>void,onRefreshed?:(data:View)=>void){

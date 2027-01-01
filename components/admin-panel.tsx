@@ -12,7 +12,8 @@ import { assertOriginalDocumentReturned } from "@/lib/original-document";
 import { orderDeliveryCaption } from '@/lib/order-delivery';
 import { WithdrawalsPanel } from "./withdrawals-panel";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createVisibilityPoller, hasPendingSiv24Orders } from "@/lib/client-polling";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -167,6 +168,9 @@ function mapPendingOrder(o: any): Order & { waitingReason?: string } {
   const deliveries = docs.filter((d: any) => d.kind === "DELIVERABLE").map((d: any) => ({ ...d, name: d.fileName, type: d.mimeType }));
   return {
     ...o,
+    fields: o.fields && typeof o.fields === "object" ? o.fields : {},
+    documentsCount: typeof o.documentsCount === "number" ? o.documentsCount : docs.filter((d: any) => d.kind === "ATTACHMENT" || !d.kind).length,
+    summaryOnly: o.summaryOnly === true,
     reference: String(o.number ?? o.reference ?? o.id.slice(-5)),
     serviceTitle: o.serviceName || o.service?.name || o.serviceTitle,
     amount: o.priceCents ?? o.amountCents ?? o.amount,
@@ -201,20 +205,35 @@ export default function AdminPanel({
   const [pendingOrders, setPendingOrders] = useState<(Order & { waitingReason?: string })[] | null>(null);
   const [pendingDrafts, setPendingDrafts] = useState<PendingDraftRow[]>([]);
   const [pendingError, setPendingError] = useState("");
+  const pendingOrdersRef = useRef<(Order & { waitingReason?: string })[] | null>(pendingOrders);
+  pendingOrdersRef.current = pendingOrders;
   useEffect(() => {
     if (!isLive) return;
     const controller = new AbortController();
-    const load = () => api("/api/admin/orders/pending", { signal: controller.signal })
-      .then((data) => {
-        setPendingOrders((data.orders || []).map(mapPendingOrder));
-        setPendingDrafts(data.drafts || []);
-        setPendingError("");
-      })
-      .catch((error: Error) => { if (!controller.signal.aborted) setPendingError(error.message); });
+    const load = () => {
+      if (document.visibilityState !== "visible") return Promise.resolve();
+      return api("/api/admin/orders/pending", { signal: controller.signal })
+        .then((data) => {
+          setPendingOrders((data.orders || []).map(mapPendingOrder));
+          setPendingDrafts(data.drafts || []);
+          setPendingError("");
+        })
+        .catch((error: Error) => { if (!controller.signal.aborted) setPendingError(error.message); });
+    };
     void load();
-    const timer = window.setInterval(() => void load(), 30000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [isLive, orders]);
+    const poller = createVisibilityPoller({
+      run: load,
+      getIntervalMs: () => hasPendingSiv24Orders(pendingOrdersRef.current || []) ? 15000 : 45000,
+    });
+    const onRefresh = () => { void load(); };
+    poller.start();
+    window.addEventListener("komisio:refresh", onRefresh);
+    return () => {
+      controller.abort();
+      poller.stop();
+      window.removeEventListener("komisio:refresh", onRefresh);
+    };
+  }, [isLive]);
   const [selected, setSelected] = useState<Order | null>(null);
   const [nextStatus, setNextStatus] = useState<OrderStatus>("PROCESSING");
   const [note, setNote] = useState("");
@@ -390,12 +409,25 @@ export default function AdminPanel({
     (filter === "all" || serviceSection(service).id === filter) && normalizeCatalogueQuery(`${service.title} ${service.description} ${subcategoryLabel(service)} ${serviceSection(service).label}`)
       .includes(normalizeCatalogueQuery(query)),
   ).sort((a, b) => catalogueSections.findIndex(section => section.id === serviceSection(a).id) - catalogueSections.findIndex(section => section.id === serviceSection(b).id) || a.title.localeCompare(b.title, "fr"));
+  const detailRequestRef = useRef(0);
   const openOrder = (order: Order) => {
     setSelected(order);
     setNextStatus(order.status);
     setNote(order.note || "");
     setDeliverables(order.deliverables||(order.deliverable?[order.deliverable]:[]));
     setDeliveryLabel(order.deliveryLabel||'SIV24');
+    if (isLive && order.summaryOnly) {
+      const seq = ++detailRequestRef.current;
+      api(`/api/orders/${order.id}`).then((raw) => {
+        if (seq !== detailRequestRef.current) return;
+        const full = mapPendingOrder(raw.order || raw);
+        full.summaryOnly = false;
+        setSelected((current) => current?.id === order.id ? { ...current, ...full, userName: current.userName || full.userName } : current);
+        setNote(full.note || "");
+        setDeliverables(full.deliverables || (full.deliverable ? [full.deliverable] : []));
+        setDeliveryLabel(full.deliveryLabel || 'SIV24');
+      }).catch(() => {});
+    }
   };
   const openService = (service: Service) => {
     setEditing({ ...service });

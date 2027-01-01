@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import {db,serializable} from './db';
 import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {queueCustomerNotification} from './customer-notifications';
@@ -5,7 +6,10 @@ export const billingTransmissionNote='Rattachement de facturation fournisseur à
 export const accountingCustomerRequiredNote='Alerte facturation fournisseur (ACCOUNTING_CUSTOMER_REQUIRED) : client de facturation requis avant dépôt.';
 export const unconfirmedTransmissionNote='Transmission fournisseur non confirmée. Vérification nécessaire avant toute reprise.';
 /** Reclaim an old uncertain send as well as new ones, once, without resubmitting it. */
+const unconfirmedWhere: Prisma.PresidentSivSubmissionWhereInput = {externalReference:null,OR:[{status:'UNKNOWN',order:{status:{in:['PROCESSING','ACTION_REQUIRED']},events:{none:{note:unconfirmedTransmissionNote}}}},{status:{in:['REJECTED','WAITING_BILLING']},order:{status:{in:['PROCESSING','ACTION_REQUIRED']},events:{none:{note:{in:[billingTransmissionNote,accountingCustomerRequiredNote]}}}}}]};
 export async function publishUnconfirmedTransmission(){
+ const candidate=await db.presidentSivSubmission.findFirst({where:unconfirmedWhere,select:{id:true}});
+ if(!candidate)return;
  return serializable(async tx=>{
   const row=await tx.presidentSivSubmission.findFirst({where:{externalReference:null,OR:[{status:'UNKNOWN',order:{status:{in:['PROCESSING','ACTION_REQUIRED']},events:{none:{note:unconfirmedTransmissionNote}}}},{status:{in:['REJECTED','WAITING_BILLING']},order:{status:{in:['PROCESSING','ACTION_REQUIRED']},events:{none:{note:{in:[billingTransmissionNote,accountingCustomerRequiredNote]}}}}}]},orderBy:{createdAt:'asc'},include:{order:{include:{user:true}}}});
   if(!row)return;

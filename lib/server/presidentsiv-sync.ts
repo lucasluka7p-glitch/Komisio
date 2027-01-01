@@ -8,6 +8,7 @@ import {publishProviderFeedback} from './provider-feedback';
 import {customerSiv24Explanation} from './siv24-error-context';
 import {randomUUID,createHash} from 'node:crypto';
 import {db,serializable} from './db';
+import {getCachedPresidentSivConnectionMeta} from './platform-cache';
 import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {PresidentSivClient,decryptPresidentSiv,encryptPresidentSiv} from './presidentsiv-client';
 import {providerSnapshot} from '../presidentsiv-status';
@@ -19,19 +20,59 @@ import {assertOriginalDocumentReturned} from '../original-document';
 const leaseMs=5*60000;
 const receiptConfirmationMs=2000;
 /** Read-only polling of existing references. Never creates, retries, cancels or modifies a remote job. */
+const syncSubmissionSelect={
+ id:true,orderId:true,configVersion:true,version:true,externalReference:true,reference:true,
+ demarcheType:true,externalStatus:true,externalError:true,reviewRequired:true,
+ payload:true,importedReceipts:true,feedbackState:true,lastSyncedAt:true,nextSyncAt:true,
+} as const;
+const TERMINAL_EXTERNAL_STATUSES=['COMPLETED','FAILED','REFUSED','CANCELLED'];
+
 export async function syncPresidentSivResults(submissionId?:string,pilot=false){
  if(pilot&&!submissionId)throw Error("Pilote sans référence.");
  const now=new Date();
+ const since30d=new Date(Date.now()-30*86400000);
+ if(!submissionId&&!pilot){
+  const meta=await getCachedPresidentSivConnectionMeta();
+  if(!meta?.enabled||meta.status!=='CONNECTED')return {synced:0,hasPending:false};
+  const due=await db.presidentSivSubmission.findFirst({
+   where:{order:{number:{not:59}},configVersion:meta.configVersion,externalReference:{not:null},submittedAt:{gte:since30d},OR:[{nextSyncAt:null},{nextSyncAt:{lte:now}}]},
+   select:{id:true},
+  });
+  if(!due){
+   const waitingActive=await db.presidentSivSubmission.findFirst({
+    where:{
+     order:{number:{not:59}},
+     configVersion:meta.configVersion,
+     externalReference:{not:null},
+     submittedAt:{gte:since30d},
+     OR:[
+      {externalStatus:null},
+      {externalStatus:{notIn:TERMINAL_EXTERNAL_STATUSES}},
+      {order:{status:'PROCESSING'}},
+     ],
+    },
+    select:{id:true},
+   });
+   return {synced:0,hasPending:!!waitingActive};
+  }
+ }
  const claim=await serializable(async tx=>{
-  const connection=await tx.presidentSivConnection.findUnique({where:{id:'platform'}});
+  const connection=await tx.presidentSivConnection.findUnique({
+   where:{id:'platform'},
+   select:{id:true,enabled:true,status:true,configVersion:true,sendingAt:true,tokenEncrypted:true,cookiesEncrypted:true},
+  });
   if(!connection?.enabled||connection.status!=='CONNECTED'||connection.sendingAt&&connection.sendingAt.getTime()>Date.now()-leaseMs)return null;
-  const row=await tx.presidentSivSubmission.findFirst({where:{order:{number:pilot?59:{not:59}},configVersion:connection.configVersion,externalReference:{not:null},...(submissionId?{id:submissionId}:{submittedAt:{gte:new Date(Date.now()-30*86400000)},OR:[{nextSyncAt:null},{nextSyncAt:{lte:now}}]})},orderBy:[{nextSyncAt:{sort:'asc',nulls:'first'}},{createdAt:'asc'}]});
+  const row=await tx.presidentSivSubmission.findFirst({
+   where:{order:{number:pilot?59:{not:59}},configVersion:connection.configVersion,externalReference:{not:null},...(submissionId?{id:submissionId}:{submittedAt:{gte:since30d},OR:[{nextSyncAt:null},{nextSyncAt:{lte:now}}]})},
+   orderBy:[{nextSyncAt:{sort:'asc',nulls:'first'}},{createdAt:'asc'}],
+   select:syncSubmissionSelect,
+  });
   if(!row||pilot&&Object.keys(row.importedReceipts||{}).length)return null;
-  await tx.presidentSivConnection.update({where:{id:'platform'},data:{sendingAt:now}});
-  await tx.presidentSivSubmission.update({where:{id:row.id},data:{nextSyncAt:new Date(Date.now()+60000)}});
+  await tx.presidentSivConnection.update({where:{id:'platform'},data:{sendingAt:now},select:{id:true}});
+  await tx.presidentSivSubmission.update({where:{id:row.id},data:{nextSyncAt:new Date(Date.now()+60000)},select:{id:true}});
   return {connection,row};
  });
- if(!claim)return {synced:0};
+ if(!claim)return {synced:0,hasPending:false};
  const {connection,row}=claim;let api:PresidentSivClient|undefined;
  let feedbackImage:{id:string;storageKey:string;mime:string;bytes:number;shotId:string}|undefined,feedbackImageError:string|null=null;
  let stage='download';
@@ -211,7 +252,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
     if(pinned.count!==1)throw Error('Justificatif déjà rattaché ou accès révoqué.');
     await tx.document.update({where:{id:staged[0].id},data:{publishedAt:now}});
     await tx.presidentSivSubmission.update({where:{id:row.id},data:{importedReceipts:docs,externalStatus:'COMPLETED',
-     lastSyncedAt:now,syncError:null,version:{increment:1}}});
+     lastSyncedAt:now,syncError:null,version:{increment:1}},select:{id:true}});
     await classifyAndPersistOrderInTx(tx,order.id);
     return;
    }
@@ -250,7 +291,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    const needsConfirmation=firstCompletion&&(!snapshot.receipts.length||receiptTemporarilyUnavailable);
    const syncDelay=feedbackImageError?120000:needsConfirmation?receiptConfirmationMs:receiptTemporarilyUnavailable?120000:unimported?2000:terminal?300000:30000;
    stage='save';
-   await tx.presidentSivSubmission.update({where:{id:row.id},data:{externalStatus:snapshot.status,externalError:snapshot.error,feedbackState:nextFeedback,lastSyncedAt:now,nextSyncAt:new Date(Date.now()+syncDelay),syncError:localError,importedReceipts:docs,version:{increment:1}}});
+   await tx.presidentSivSubmission.update({where:{id:row.id},data:{externalStatus:snapshot.status,externalError:snapshot.error,feedbackState:nextFeedback,lastSyncedAt:now,nextSyncAt:new Date(Date.now()+syncDelay),syncError:localError,importedReceipts:docs,version:{increment:1}},select:{id:true}});
    stage='audit';
    if(statusChanged||staged.length||feedbackImage)await tx.auditLog.create({data:{actorId:order.userId,action:'PRESIDENTSIV_SYNC',targetId:row.id,details:{externalStatus:snapshot.status,files:staged.length,feedbackImage:!!feedbackImage}}});
    if(statusChanged||snapshot.status==='COMPLETED'||action||isProviderFailure(snapshot.status))await classifyAndPersistOrderInTx(tx,order.id);
@@ -266,7 +307,7 @@ export async function syncPresidentSivResults(submissionId?:string,pilot=false){
    console.warn(JSON.stringify({event:'komisio_siv24_publish_failure',stage,kind,code:safeCode}));
   }
   const message=error instanceof Error&&error.message==='Justificatif non confirmé.'?'PDF reçu, correspondance avec le véhicule à vérifier.':error instanceof Error&&/^(?:Autorisation fournisseur|Le fournisseur|Statut fournisseur|La référence|Un autre import)/.test(error.message)?error.message:'Synchronisation interrompue. Les données sont conservées ; nouvelle vérification programmée.';
-  await db.presidentSivSubmission.update({where:{id:row.id},data:{syncError:message,nextSyncAt:new Date(Date.now()+120000)}});
+  await db.presidentSivSubmission.update({where:{id:row.id},data:{syncError:message,nextSyncAt:new Date(Date.now()+120000)},select:{id:true}});
   await recordSignal({kind:'provider_lookup_failed',ref:'order:'+row.orderId});
   return {synced:0,waiting:true};
  }finally{

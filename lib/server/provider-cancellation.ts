@@ -1,5 +1,7 @@
 import type {Prisma} from '@prisma/client';
 import {db,serializable} from './db';
+import {getCachedPresidentSivConnectionMeta} from './platform-cache';
+import {notifyPresidentSivWork} from './presidentsiv-wake';
 import {classifyAndPersistOrderInTx} from './order-error-cause';
 import {HttpError} from './http';
 import {queueCustomerNotification} from './customer-notifications';
@@ -92,6 +94,7 @@ export async function requestProviderCancellation(
    await finishLocalCancellation(tx,orderId,actorId);
    return {status:'CONFIRMED',text:`✅ Dossier #${order.number} annulé avant dépôt fournisseur.`};
   }
+  notifyPresidentSivWork();
   return {status:'PENDING',text:row.externalReference?`⏳ Dossier #${order.number} · Annulation demandée au fournisseur. Sa réponse sera envoyée ici.`:`⏳ Dossier #${order.number} · Je vérifie le résultat du dépôt avant de confirmer son annulation.`};
  });
 }
@@ -167,6 +170,7 @@ export async function recoverConfirmedAutoResubmits(limit=10):Promise<number>{
  const drafts=await db.whatsAppDraft.findMany({
   where:{status:'OPEN',orderId:null,replacesOrderId:{not:null}},
   orderBy:{updatedAt:'asc'},take:200,
+  select:{id:true,status:true,orderId:true,replacesOrderId:true,version:true,reviewedVersion:true,ocrState:true},
  });
  const armed=drafts.filter(d=>canAutoResubmitDraft(d));
  if(!armed.length)return 0;
@@ -188,13 +192,36 @@ export async function recoverConfirmedAutoResubmits(limit=10):Promise<number>{
 
 export async function processProviderCancellation(
   options?:{orderId?:string;skipAutoResubmit?:boolean},
-):Promise<ProcessProviderCancellationResult&{recovered?:number}>{
+):Promise<ProcessProviderCancellationResult&{recovered?:number;hasPending?:boolean}>{
  // Seulement sur le passage planifié : l'appel ciblé depuis la validation renvoie lui-même.
  const recovered=options?.orderId?0:await recoverConfirmedAutoResubmits().catch(()=>0);
  const now=new Date(),expired=new Date(Date.now()-leaseMs);
- await db.providerCancellation.updateMany({where:{status:'SENDING',lockedAt:{lt:expired}},data:{status:'UNCERTAIN',lockedAt:null,nextCheckAt:now,error:'Retrait à vérifier ; aucune répétition du retrait.'}});
+ if(!options?.orderId){
+  const anyActive=await db.providerCancellation.findFirst({
+   where:{status:{in:['PENDING','WAITING_REFERENCE','UNCERTAIN','SENDING']}},
+   select:{id:true},
+  });
+  if(!anyActive){
+   return {processed:0,status:'IDLE',recovered,hasPending:recovered>0};
+  }
+  await db.providerCancellation.updateMany({where:{status:'SENDING',lockedAt:{lt:expired}},data:{status:'UNCERTAIN',lockedAt:null,nextCheckAt:now,error:'Retrait à vérifier ; aucune répétition du retrait.'}});
+  const due=await db.providerCancellation.findFirst({
+   where:{status:{in:['PENDING','WAITING_REFERENCE','UNCERTAIN']},OR:[{nextCheckAt:null},{nextCheckAt:{lte:now}}]},
+   select:{id:true},
+  });
+  if(!due){
+   return {processed:0,status:'IDLE',recovered,hasPending:true};
+  }
+  const meta=await getCachedPresidentSivConnectionMeta();
+  if(!meta?.enabled||meta.status!=='CONNECTED')return {processed:0,status:'IDLE',recovered,hasPending:true};
+ } else {
+  await db.providerCancellation.updateMany({where:{status:'SENDING',lockedAt:{lt:expired}},data:{status:'UNCERTAIN',lockedAt:null,nextCheckAt:now,error:'Retrait à vérifier ; aucune répétition du retrait.'}});
+ }
  const claim=await serializable(async tx=>{
-  const connection=await tx.presidentSivConnection.findUnique({where:{id:'platform'}});
+  const connection=await tx.presidentSivConnection.findUnique({
+   where:{id:'platform'},
+   select:{id:true,enabled:true,status:true,configVersion:true,sendingAt:true,tokenEncrypted:true,cookiesEncrypted:true},
+  });
   if(!connection?.enabled||connection.status!=='CONNECTED'||connection.sendingAt&&connection.sendingAt>expired)return null;
   const action=await tx.providerCancellation.findFirst({
     where:{
@@ -206,8 +233,8 @@ export async function processProviderCancellation(
     include:{order:{include:{presidentSivSubmissions:{where:{configVersion:connection.configVersion},orderBy:{createdAt:'desc'},take:1}}}},
   });
   if(!action)return null;
-  await tx.presidentSivConnection.update({where:{id:'platform'},data:{sendingAt:now}});
-  await tx.providerCancellation.update({where:{id:action.id},data:{lockedAt:now,nextCheckAt:new Date(Date.now()+30000)}});
+  await tx.presidentSivConnection.update({where:{id:'platform'},data:{sendingAt:now},select:{id:true}});
+  await tx.providerCancellation.update({where:{id:action.id},data:{lockedAt:now,nextCheckAt:new Date(Date.now()+30000)},select:{id:true}});
   return {connection,action};
  });
  if(!claim){
@@ -217,7 +244,7 @@ export async function processProviderCancellation(
    if(existing?.status==='REFUSED')return {processed:0,status:'REFUSED',error:existing.error};
    return {processed:0,status:'BUSY',error:existing?.error??null};
   }
-  return {processed:0,status:'IDLE'};
+  return {processed:0,status:'IDLE',recovered,hasPending:true};
  }
  const {connection,action}=claim;let api:PresidentSivClient|undefined;
  let outcome:ProcessProviderCancellationResult={processed:0,status:'UNCERTAIN'};

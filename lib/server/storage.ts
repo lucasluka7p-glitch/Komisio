@@ -77,6 +77,38 @@ async function storageRequest(key: string, method: string, bytes?: Uint8Array) {
   if(!response.ok && !(method === "DELETE" && response.status === 404))throw new HttpError(503,"Stockage privé momentanément indisponible.");
   return response;
 }
+
+/** Vérification légère de disponibilité du stockage sans créer ni supprimer de fichier témoin. */
+export async function checkStorageReadiness(): Promise<void> {
+  if (process.env.STORAGE_DRIVER === "supabase") {
+    const endpoint = integrationEndpoint("TEST_SUPABASE_STORAGE_ROOT", process.env.SUPABASE_URL || "");
+    const token = process.env.SUPABASE_SERVICE_ROLE_KEY, bucket = process.env.SUPABASE_STORAGE_BUCKET;
+    if (!endpoint || !token || !bucket || !/^[a-zA-Z0-9_-]+$/.test(bucket)) throw new HttpError(503, "Stockage privé Supabase non configuré.");
+    let url: URL;
+    try {
+      url = new URL(endpoint);
+      if (url.protocol !== "https:" && !(process.env.KOMISIO_INTEGRATION_TEST_MODE === "true" && process.env.NODE_ENV !== "production" && url.hostname === "127.0.0.1")) throw Error();
+    } catch {
+      throw new HttpError(503, "URL de stockage privé invalide.");
+    }
+    const authHeaders: Record<string, string> = { apikey: token };
+    if (!token.startsWith("sb_secret_")) authHeaders.authorization = `Bearer ${token}`;
+    const bucketResponse = await fetch(`${url.origin}/storage/v1/bucket/${encodeURIComponent(bucket)}`, {
+      headers: authHeaders,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!bucketResponse.ok) {
+      await bucketResponse.body?.cancel();
+      throw new HttpError(503, "Stockage privé momentanément indisponible.");
+    }
+    if ((await bucketResponse.json()).public !== false) throw new HttpError(503, "Le bucket Supabase doit être privé.");
+    return;
+  }
+  await mkdir(directory(), { recursive: true, mode: 0o700 });
+}
+
 export async function storeFile(bytes: Uint8Array) {
   const key = randomUUID();
   if(process.env.STORAGE_DRIVER === "supabase") { await storageRequest(key,"POST",bytes); return key; }

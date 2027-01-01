@@ -1,4 +1,5 @@
 "use client";
+import { createVisibilityPoller } from '@/lib/client-polling';
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, Link2, LoaderCircle, MessageCircle, Plus, QrCode, RefreshCw, ShieldCheck, Smartphone, Unplug, Users } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -55,7 +56,7 @@ export function WhatsAppPanel({ services, isLive, notify }: { services: Service[
       setError("");
     } catch (e) { setBridgeAvailable(false); setError((e as Error).message); } finally { setLoaded(true); }
   }
-  useEffect(() => { void refresh(); if (isLive) { const timer = setInterval(() => void refresh(false), 10000); return () => { clearInterval(timer); setBridge(null); }; } }, [isLive]);
+  useEffect(() => { void refresh(); if (isLive) { const poller = createVisibilityPoller({ run: () => refresh(false), getIntervalMs: () => 30000 }); poller.start(); return () => { poller.stop(); setBridge(null); }; } }, [isLive]);
   function newBinding() { setBotId(bots.find(bot => bot.connected)?.id || bots[0]?.id || "primary"); setAvailableGroups([]); setUserId(""); setPhone(""); setGroupId(""); setGroup(false); setVerified(false); setFormError(""); setEditing(true); }
   async function save(event: FormEvent) {
     event.preventDefault(); if (busy) return;
